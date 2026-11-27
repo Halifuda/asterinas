@@ -27,7 +27,7 @@ use crate::prelude::*;
 ///
 /// The mount rejects every other id, and an uncompressed block is copied by
 /// its reader instead of being decompressed.
-const GZIP_COMPRESSION_ID: u16 = 1;
+pub(in squashfs) const GZIP_COMPRESSION_ID: u16 = 1;
 
 /// Owner: fs::Squashfs. Users: MetadataCache::fetch, DataCache::fetch.
 pub(in squashfs) struct Decompressor {

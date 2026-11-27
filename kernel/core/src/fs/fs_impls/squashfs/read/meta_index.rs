@@ -64,7 +64,10 @@
 //! the header is in hand, so no later step reaches for a slot through the mount's
 //! lock.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
+#![expect(
+    unused_variables,
+    reason = "the slot bodies are deferred, so `position`'s parameters and their helpers are unused"
+)]
 #![short_vis_path::add(squashfs)]
 
 use super::{
@@ -122,7 +125,7 @@ impl MetaIndex {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<Option<MetaIndexPosition>> {
-        // TODO(slice two): take slots in rounds (acquire, clear, fill) until a
+        // TODO: take slots in rounds (acquire, clear, fill) until a
         // point reaches the target, no slot is free, or a round records no point.
         Ok(None)
     }

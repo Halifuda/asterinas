@@ -45,7 +45,8 @@
 //!            |                                      +- ... side: bit 24 set -> copy as-is
 //!            |                                      +- otherwise Decompressor::decompress
 //!            v
-//!        length <= expected -> publish Ready, wake waiters
+//!        length == expected -> publish Ready, wake waiters
+//!          ... side: a short decode (a fragment tail) is left to a later increment
 //!   |
 //!   +- failure -> FillGuard removes the entry and wakes waiters -> EIO (nothing published)
 //!   |
@@ -59,7 +60,8 @@
 //! return
 //!   ... side: readahead (page cache batch entry) has no caller today
 //!   ... side: decompressing straight into the page is not done
-//!   ... side: fragment tails use the same DataCache key space (a later increment)
+//!   ... side: a page wholly inside a fragment tail returns EIO in this build
+//!   ... side: a fragment file's full data blocks still read normally
 //! ```
 //!
 //! # Where this layer sits

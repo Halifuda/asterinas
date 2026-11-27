@@ -112,6 +112,8 @@ impl InodeRef {
     const IN_BLOCK_OFFSET_POS: usize = 0;
     /// Give the in-block offset two bytes.
     const IN_BLOCK_OFFSET_WIDTH: usize = 2;
+    /// Mask the reference down to its in-block offset.
+    const IN_BLOCK_OFFSET_MASK: u64 = (1 << (8 * Self::IN_BLOCK_OFFSET_WIDTH)) - 1;
     /// Start the table-relative offset right after the in-block offset.
     const INODE_TABLE_OFFSET_POS: usize = 2;
     /// Give the table-relative offset its six-byte, 48-bit width.
@@ -130,7 +132,10 @@ impl InodeRef {
                 .try_into()
                 .expect("the reference width is checked"),
         );
-        Self::from_parts(value >> 16, (value & 0xffff) as u16)
+        Self::from_parts(
+            value >> (8 * Self::IN_BLOCK_OFFSET_WIDTH),
+            (value & Self::IN_BLOCK_OFFSET_MASK) as u16,
+        )
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.

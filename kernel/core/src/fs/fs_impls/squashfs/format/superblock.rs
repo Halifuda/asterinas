@@ -82,7 +82,7 @@ impl SuperBlock {
     pub(in squashfs) const SIZE: usize = 96;
 
     /// Users: SuperBlock::decode.
-    const MAGIC: u32 = 0x7371_7368;
+    pub(in squashfs) const MAGIC: u32 = 0x7371_7368;
 
     /// Cap the block log at the largest value the format allows.
     const BLOCK_LOG_MAX: u16 = 20;
@@ -90,81 +90,44 @@ impl SuperBlock {
     /// Cap the block size at one mebibyte.
     const BLOCK_SIZE_MAX: u32 = 1 << Self::BLOCK_LOG_MAX;
 
-    /// Start the record with the magic word.
+    // The fields below tile the record in order; the const block after decode asserts it.
     const MAGIC_POS: usize = 0x00;
-    /// Reserve four bytes for the magic word.
     const MAGIC_WIDTH: usize = 4;
-    /// Place the inode count right after the magic word.
     const INODES_POS: usize = 0x04;
-    /// Reserve four bytes for the inode count.
     const INODES_WIDTH: usize = 4;
-    /// Place the creation time after the inode count.
     const MKFS_TIME_POS: usize = 0x08;
-    /// Reserve four bytes for the creation time.
     const MKFS_TIME_WIDTH: usize = 4;
-    /// Place the block size after the creation time.
     const BLOCK_SIZE_POS: usize = 0x0C;
-    /// Reserve four bytes for the block size.
     const BLOCK_SIZE_WIDTH: usize = 4;
-    /// Place the fragment count after the block size.
     const FRAGMENTS_POS: usize = 0x10;
-    /// Reserve four bytes for the fragment count.
     const FRAGMENTS_WIDTH: usize = 4;
-    /// Place the compression id after the fragment count.
     const COMPRESSION_POS: usize = 0x14;
-    /// Reserve two bytes for the compression id.
     const COMPRESSION_WIDTH: usize = 2;
-    /// Place the block size logarithm after the compression id.
     const BLOCK_LOG_POS: usize = 0x16;
-    /// Reserve two bytes for the block size logarithm.
     const BLOCK_LOG_WIDTH: usize = 2;
-    /// Place the flag word after the block size logarithm.
     const FLAGS_POS: usize = 0x18;
-    /// Reserve two bytes for the flag word.
     const FLAGS_WIDTH: usize = 2;
-    /// Place the id table's entry count after the flag word.
     const NO_IDS_POS: usize = 0x1A;
-    /// Reserve two bytes for the id table's entry count.
     const NO_IDS_WIDTH: usize = 2;
-    /// Place the major version after the id table's entry count.
     const MAJOR_POS: usize = 0x1C;
-    /// Reserve two bytes for the major version.
     const MAJOR_WIDTH: usize = 2;
-    /// Place the minor version after the major version.
     const MINOR_POS: usize = 0x1E;
-    /// Reserve two bytes for the minor version.
     const MINOR_WIDTH: usize = 2;
-    /// Place the root inode reference after the minor version.
     const ROOT_INODE_POS: usize = 0x20;
-    /// Reserve the reference's full width for the root inode.
     const ROOT_INODE_WIDTH: usize = InodeRef::SIZE;
-    /// Place the image's byte count after the root inode reference.
     const STORED_BYTES_POS: usize = 0x28;
-    /// Reserve eight bytes for the image's byte count.
     const STORED_BYTES_WIDTH: usize = 8;
-    /// Place the id table's image position after the byte count.
     const ID_TABLE_START_POS: usize = 0x30;
-    /// Reserve eight bytes for the id table's image position.
     const ID_TABLE_START_WIDTH: usize = 8;
-    /// Place the xattr id table's image position after the id table.
     const XATTR_ID_TABLE_START_POS: usize = 0x38;
-    /// Reserve eight bytes for the xattr id table's image position.
     const XATTR_ID_TABLE_START_WIDTH: usize = 8;
-    /// Place the inode table's image position after the xattr id table.
     const INODE_TABLE_START_POS: usize = 0x40;
-    /// Reserve eight bytes for the inode table's image position.
     const INODE_TABLE_START_WIDTH: usize = 8;
-    /// Place the directory table's image position after the inode table.
     const DIRECTORY_TABLE_START_POS: usize = 0x48;
-    /// Reserve eight bytes for the directory table's image position.
     const DIRECTORY_TABLE_START_WIDTH: usize = 8;
-    /// Place the fragment table's image position after the directory table.
     const FRAGMENT_TABLE_START_POS: usize = 0x50;
-    /// Reserve eight bytes for the fragment table's image position.
     const FRAGMENT_TABLE_START_WIDTH: usize = 8;
-    /// Place the lookup table's image position after the fragment table.
     const LOOKUP_TABLE_START_POS: usize = 0x58;
-    /// Reserve eight bytes for the lookup table's image position.
     const LOOKUP_TABLE_START_WIDTH: usize = 8;
 
     /// Read a two-byte little-endian field at `pos`.

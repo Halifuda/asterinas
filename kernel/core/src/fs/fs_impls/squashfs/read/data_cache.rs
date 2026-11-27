@@ -234,7 +234,8 @@ impl DataCache {
             };
             if let Some(wait_queue) = filling_queue {
                 drop(inner);
-                // Recheck under the lock after each wake: a fill that publishes in between is not missed.
+                // Recheck under the lock after each wake: a fill that publishes in between
+                // is not missed.
                 wait_queue.wait_until(|| {
                     let inner = self.inner.lock();
                     (!matches!(inner.entries.get(&key), Some(CacheEntry::Filling(_)))).then_some(())
@@ -250,7 +251,8 @@ impl DataCache {
             break wait_queue;
         };
 
-        // This call now owns the key's fill; a failure below must remove the entry and wake waiters.
+        // This call now owns the key's fill; a failure below must remove the
+        // entry and wake waiters.
         let mut guard = FillGuard {
             cache: self,
             key,

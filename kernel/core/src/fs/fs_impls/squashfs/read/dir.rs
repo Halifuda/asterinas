@@ -77,6 +77,8 @@ pub(in squashfs) struct DirCursor<'a> {
     run_header: Option<DirHeader>,
     /// Count the entries of the open run that have not been read yet.
     run_entries_left: u32,
+    /// Bound the inode numbers an entry may name.
+    inodes: u32,
 }
 
 impl<'a> DirCursor<'a> {
@@ -109,6 +111,7 @@ impl<'a> DirCursor<'a> {
             resume_at: start,
             run_header: None,
             run_entries_left: 0,
+            inodes: image.super_block().inodes(),
         })
     }
 
@@ -209,11 +212,15 @@ impl<'a> DirCursor<'a> {
                 entry_header.in_block_offset(),
             )
             .expect("a 32-bit table offset fits the 48-bit reference");
-            let inode_number = u64::from(
-                header
-                    .first_entry_inode_number()
-                    .wrapping_add(entry_header.inode_number_delta() as i32 as u32),
-            );
+            let inode_number = i64::from(header.first_entry_inode_number())
+                + i64::from(entry_header.inode_number_delta());
+            if inode_number < 1 || inode_number > i64::from(self.inodes) {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the entry's inode number is outside the image"
+                );
+            }
+            let inode_number = inode_number as u64;
             let name = String::from_utf8(name_bytes).map_err(|_| {
                 Error::with_message(Errno::EIO, "the entry name is not valid UTF-8")
             })?;
