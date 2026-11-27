@@ -13,7 +13,6 @@
 //! so no reader masks a length or tests a flag for itself.
 //! The `SIZE` of each type is still the width the record occupies on the image.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 /// Users: MetadataCache::fetch, MetaIndexClaim::fill, MetadataBlockHeader::decode,
@@ -42,17 +41,29 @@ impl MetadataBlockHeader {
 
     /// Caller: MetadataCache::fetch, MetaIndexClaim::fill. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        let word = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let stored_len = usize::from(word & METADATA_STORED_LEN_MASK);
+        // A zero length is the format's shorthand for a full block, not a stored one.
+        if stored_len == 0 || stored_len > METADATA_BLOCK_SIZE {
+            return None;
+        }
+        Some(Self {
+            stored_len,
+            is_uncompressed: word & METADATA_UNCOMPRESSED_BIT != 0,
+        })
     }
 
     /// Caller: MetadataCache::fetch. Callee: none.
     pub(in squashfs) fn stored_len(&self) -> usize {
-        todo!()
+        self.stored_len
     }
 
     /// Caller: MetadataCache::fetch. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
-        todo!()
+        self.is_uncompressed
     }
 }
 
@@ -76,18 +87,32 @@ impl BlockListEntry {
     /// Users: BlockListEntry::decode.
     const UNCOMPRESSED_BIT: u32 = 1 << Self::STORED_LEN_BITS;
 
+    /// Select the low 24 bits that hold the stored length.
+    const STORED_LEN_MASK: u32 = (1 << Self::STORED_LEN_BITS) - 1;
+
     /// Caller: BlockListCursor::next_block, MetaIndexClaim::fill. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        // The seven bits above the flag are reserved and must read as zero.
+        if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
+            return None;
+        }
+        Some(Self {
+            stored_len: (word & Self::STORED_LEN_MASK) as usize,
+            is_uncompressed: word & Self::UNCOMPRESSED_BIT != 0,
+        })
     }
 
     /// Caller: BlockListCursor::next_block. Callee: none.
     pub(in squashfs) fn stored_len(&self) -> usize {
-        todo!()
+        self.stored_len
     }
 
     /// Caller: BlockListCursor::next_block. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
-        todo!()
+        self.is_uncompressed
     }
 }

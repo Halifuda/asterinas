@@ -15,8 +15,9 @@
 //! readdir ends the listing quietly while lookup fails,
 //! so the decision needs a caller that knows which of the two it is serving.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
+
+use crate::prelude::Pod;
 
 /// Users: read::dir::DirCursor::next_entry.
 pub(in squashfs) const MAX_ENTRIES_PER_HEADER: u32 = 256;
@@ -42,22 +43,25 @@ impl DirHeader {
 
     /// Caller: read::dir::DirCursor::new, next_entry. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn entry_count(&self) -> u32 {
-        todo!()
+        self.count_minus_one.saturating_add(1)
     }
 
     /// Caller: read::dir::DirCursor::new, next_entry. Callee: none.
     pub(in squashfs) fn inode_table_offset(&self) -> u32 {
-        todo!()
+        self.inode_table_offset
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn first_entry_inode_number(&self) -> u32 {
-        todo!()
+        self.first_entry_inode_number
     }
 }
 
@@ -83,27 +87,30 @@ impl DirEntryHeader {
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn name_len(&self) -> usize {
-        todo!()
+        usize::from(self.name_len_minus_one) + 1
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        todo!()
+        self.in_block_offset
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn inode_number_delta(&self) -> i16 {
-        todo!()
+        self.inode_number_delta
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn entry_type(&self) -> u16 {
-        todo!()
+        self.entry_type
     }
 }
 

@@ -20,10 +20,10 @@
 //! their type words are named here,
 //! so an unknown word can be told apart from a known one.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use super::superblock::ImageOffset;
+use crate::prelude::Pod;
 
 /// Produced by: InodeKind::from_inode_type, from_dir_entry_type. Users: read::inode_record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,12 +61,37 @@ pub(in squashfs) enum InodeKind {
 impl InodeKind {
     /// Caller: read::inode_record::InodeRecord::read. Callee: none.
     pub(in squashfs) fn from_inode_type(word: u16) -> Option<Self> {
-        todo!()
+        match word {
+            1 => Some(Self::Dir),
+            2 => Some(Self::File),
+            3 => Some(Self::Symlink),
+            4 => Some(Self::BlockDevice),
+            5 => Some(Self::CharDevice),
+            6 => Some(Self::Fifo),
+            7 => Some(Self::Socket),
+            8 => Some(Self::ExtendedDir),
+            9 => Some(Self::ExtendedFile),
+            10 => Some(Self::ExtendedSymlink),
+            11 => Some(Self::ExtendedBlockDevice),
+            12 => Some(Self::ExtendedCharDevice),
+            13 => Some(Self::ExtendedFifo),
+            14 => Some(Self::ExtendedSocket),
+            _ => None,
+        }
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn from_dir_entry_type(word: u16) -> Option<Self> {
-        todo!()
+        match word {
+            1 => Some(Self::Dir),
+            2 => Some(Self::File),
+            3 => Some(Self::Symlink),
+            4 => Some(Self::BlockDevice),
+            5 => Some(Self::CharDevice),
+            6 => Some(Self::Fifo),
+            7 => Some(Self::Socket),
+            _ => None,
+        }
     }
 }
 
@@ -83,26 +108,73 @@ impl InodeRef {
     /// Users: read::inode_record::InodeRecord::read.
     pub(in squashfs) const SIZE: usize = 8;
 
+    /// Start the table-relative offset at the first byte of the reference.
+    const INODE_TABLE_OFFSET_POS: usize = 0;
+    /// Give the table-relative offset its six-byte, 48-bit width.
+    const INODE_TABLE_OFFSET_WIDTH: usize = 6;
+    /// Start the in-block offset right after the table-relative offset.
+    const IN_BLOCK_OFFSET_POS: usize = 6;
+    /// Give the in-block offset two bytes.
+    const IN_BLOCK_OFFSET_WIDTH: usize = 2;
+    /// Bound the table-relative offset to the 48 bits the image stores.
+    const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * Self::INODE_TABLE_OFFSET_WIDTH);
+
     /// Caller: SuperBlock::decode. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        // Zero-extend the 48-bit field into the low six bytes of an eight-byte word.
+        let inode_table_offset = u64::from_le_bytes([
+            bytes[Self::INODE_TABLE_OFFSET_POS],
+            bytes[Self::INODE_TABLE_OFFSET_POS + 1],
+            bytes[Self::INODE_TABLE_OFFSET_POS + 2],
+            bytes[Self::INODE_TABLE_OFFSET_POS + 3],
+            bytes[Self::INODE_TABLE_OFFSET_POS + 4],
+            bytes[Self::INODE_TABLE_OFFSET_POS + 5],
+            0,
+            0,
+        ]);
+        let in_block_offset = u16::from_le_bytes(
+            bytes[Self::IN_BLOCK_OFFSET_POS
+                ..Self::IN_BLOCK_OFFSET_POS + Self::IN_BLOCK_OFFSET_WIDTH]
+                .try_into()
+                .expect("the reference width is checked"),
+        );
+        Self::from_parts(inode_table_offset, in_block_offset)
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
     pub(in squashfs) fn from_parts(inode_table_offset: u64, in_block_offset: u16) -> Option<Self> {
-        todo!()
+        if inode_table_offset >= Self::INODE_TABLE_OFFSET_LIMIT {
+            return None;
+        }
+        Some(Self {
+            inode_table_offset,
+            in_block_offset,
+        })
     }
 
     /// Caller: MetadataRef::from_inode_ref. Callee: none.
     pub(in squashfs) fn inode_table_offset(&self) -> u64 {
-        todo!()
+        self.inode_table_offset
     }
 
     /// Caller: MetadataRef::from_inode_ref. Callee: none.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        todo!()
+        self.in_block_offset
     }
 }
+
+// Tiling: the fields start where the previous one ends and fill the record exactly.
+const _: () = {
+    assert!(InodeRef::INODE_TABLE_OFFSET_POS == 0);
+    assert!(
+        InodeRef::INODE_TABLE_OFFSET_POS + InodeRef::INODE_TABLE_OFFSET_WIDTH
+            == InodeRef::IN_BLOCK_OFFSET_POS
+    );
+    assert!(InodeRef::IN_BLOCK_OFFSET_POS + InodeRef::IN_BLOCK_OFFSET_WIDTH == InodeRef::SIZE);
+};
 
 /// Produced by: InodeHeader::decode. Users: read::inode_record::InodeRecord.
 #[repr(C)]
@@ -128,37 +200,40 @@ impl InodeHeader {
 
     /// Caller: read::inode_record::InodeRecord::read. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: read::inode_record::InodeRecord::kind. Callee: none.
     pub(in squashfs) fn inode_type(&self) -> u16 {
-        todo!()
+        self.inode_type
     }
 
     /// Caller: inode::SquashfsInode::mode_impl. Callee: none.
     pub(in squashfs) fn mode(&self) -> u16 {
-        todo!()
+        self.mode
     }
 
     /// Caller: inode::SquashfsInode::owner_impl. Callee: none.
     pub(in squashfs) fn uid_index(&self) -> u16 {
-        todo!()
+        self.uid_index
     }
 
     /// Caller: inode::SquashfsInode::group_impl. Callee: none.
     pub(in squashfs) fn gid_index(&self) -> u16 {
-        todo!()
+        self.gid_index
     }
 
     /// Caller: inode::SquashfsInode::metadata_impl. Callee: none.
     pub(in squashfs) fn mtime(&self) -> u32 {
-        todo!()
+        self.mtime
     }
 
     /// Caller: read::inode_record::InodeRecord::inode_number. Callee: none.
     pub(in squashfs) fn inode_number(&self) -> u32 {
-        todo!()
+        self.inode_number
     }
 }
 
@@ -187,38 +262,53 @@ impl RegInode {
 
     /// Caller: read::inode_record::InodeRecord::read. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: read::block_list::BlockListCursor::new. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        todo!()
+        u64::from(self.data_block_start)
     }
 
     /// Caller: RegInode::data_block_count, last_block_expected_len,
     /// inode::read_page_async. Callee: none.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
-        todo!()
+        self.fragment_index
     }
 
     /// Caller: read::block_list::BlockListCursor::new. Callee: none.
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
-        todo!()
+        self.fragment_in_block_offset
     }
 
     /// Caller: RegInode::data_block_count, last_block_expected_len. Callee: none.
     pub(in squashfs) fn file_size(&self) -> u32 {
-        todo!()
+        self.file_size
     }
 
     /// Caller: read::block_list::BlockListCursor::new. Callee: file_size, fragment_index.
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
-        todo!()
+        let file_size = self.file_size() as usize;
+        if self.fragment_index() == Self::NO_FRAGMENT_MARKER {
+            file_size.div_ceil(block_size)
+        } else {
+            file_size / block_size
+        }
     }
 
     /// Caller: read::block_list::BlockListCursor::new. Callee: file_size, fragment_index.
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
-        todo!()
+        if self.fragment_index() != Self::NO_FRAGMENT_MARKER {
+            return block_size;
+        }
+        let file_size = self.file_size() as usize;
+        match file_size % block_size {
+            0 if file_size != 0 => block_size,
+            remainder => remainder,
+        }
     }
 }
 
@@ -246,32 +336,35 @@ impl DirInode {
 
     /// Caller: read::inode_record::InodeRecord::read. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: read::dir::DirCursor::new. Callee: none.
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
-        todo!()
+        self.directory_table_offset
     }
 
     /// Caller: inode::SquashfsInode::metadata_impl. Callee: none.
     pub(in squashfs) fn nlink(&self) -> u32 {
-        todo!()
+        self.nlink
     }
 
     /// Caller: read::dir::DirCursor::new. Callee: none.
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u16 {
-        todo!()
+        self.stored_size_plus_dot_entries
     }
 
     /// Caller: read::dir::DirCursor::new. Callee: none.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        todo!()
+        self.in_block_offset
     }
 
     /// Caller: inode::SquashfsInode::lookup_impl. Callee: none.
     pub(in squashfs) fn parent_inode(&self) -> u32 {
-        todo!()
+        self.parent_inode
     }
 }
 
