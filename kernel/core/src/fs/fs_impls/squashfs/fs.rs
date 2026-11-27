@@ -38,7 +38,7 @@
 //!   |        +- stored_bytes <= device length --+
 //!   |
 //!   +-> Decompressor::new(compression_id)
-//!   |        ... side: the gzip backend (miniz_oxide zlib) is bound here per PROTOCOL 5.11
+//!   |        ... side: the gzip backend (miniz_oxide zlib) is bound here
 //!   |
 //!   +-> MetadataCache::new()         empty
 //!   +-> DataCache::new(block_size)   empty (8 entries / 8 x block_size)
@@ -81,12 +81,13 @@ use aster_block::BlockDevice;
 use device_id::DeviceId;
 
 use super::{
+    format::{dir::MAX_NAME_LEN, superblock::SuperBlock},
     fs_type::SQUASHFS_NAME,
     inode::SquashfsInode,
     inode_cache::InodeCache,
     read::{
         data_cache::DataCache,
-        decompress::Decompressor,
+        decompress::{Decompressor, GZIP_COMPRESSION_ID},
         id::IdTable,
         image::Image,
         inode_record::InodeRecord,
@@ -102,12 +103,6 @@ use crate::{
     },
     prelude::*,
 };
-
-/// Report the magic word the VFS answers `statfs` with.
-const SQUASHFS_MAGIC: u64 = 0x7371_7368;
-
-/// State the longest name the format stores.
-const SQUASHFS_NAME_LEN: usize = 256;
 
 /// Produced by: Squashfs::open. Users: impl_for_vfs, inode::SquashfsInode.
 pub(in squashfs) struct Squashfs {
@@ -133,7 +128,7 @@ impl Squashfs {
         let image = Image::open(device)?;
 
         let compression_id = image.super_block().compression_id();
-        if compression_id != 1 {
+        if compression_id != GZIP_COMPRESSION_ID {
             return_errno_with_message!(Errno::EINVAL, "the compression id is not gzip");
         }
 
@@ -256,7 +251,7 @@ impl Squashfs {
         let fs = self.self_weak.clone();
         let inode = Arc::new_cyclic(|self_weak| {
             SquashfsInode::new(record, fs, self_weak)
-                .expect("the root inode is a directory and builds no page cache")
+                .expect("the root inode's page cache could not be allocated")
         });
         self.inode_cache.insert(inode_number, inode)
     }
@@ -266,9 +261,9 @@ impl Squashfs {
         let super_block = self.image.super_block();
         let block_size = super_block.block_size();
         let mut sb = VfsSuperBlock::new(
-            SQUASHFS_MAGIC,
+            u64::from(SuperBlock::MAGIC),
             block_size,
-            SQUASHFS_NAME_LEN,
+            MAX_NAME_LEN,
             self.device_id(),
         );
         sb.blocks = (super_block.stored_bytes() as usize).div_ceil(block_size);

@@ -15,7 +15,6 @@
 //!   |
 //!   v
 //! record().file() -> (&RegInode, block list start)
-//!   |  assert fragment_index == NO_FRAGMENT_MARKER (this build's boundary)
 //!   v
 //! block = idx * PAGE_SIZE / block_size ; in_page = idx * PAGE_SIZE % block_size
 //!   |  (mount guarantees PAGE_SIZE <= block_size, so a page never spans two blocks)

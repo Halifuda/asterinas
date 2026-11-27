@@ -23,7 +23,7 @@
 //!   |
 //!   +- ... side: directory index i_count (a later increment) -> jump to the target block
 //!   +- ... side: sorted-name early exit -> stop on the first greater name (not implemented)
-//!   +- ... side: bad entry -> lookup fails with EIO, a listing truncates silently
+//!   +- ... side: bad entry -> lookup and readdir both fail with EIO
 //!   |
 //!   v
 //! entry matched: InodeRef = <inode_table_offset, in_block_offset>, ino, kind
@@ -72,7 +72,7 @@ use ostd::mm::{VmIo, VmIoFill};
 use super::{
     format::{
         dir::MAX_NAME_LEN,
-        inode::{DirInode, InodeKind, RegInode},
+        inode::{DirInode, InodeKind},
     },
     fs::Squashfs,
     read::{
@@ -485,11 +485,6 @@ impl PageCacheBackend for SquashfsInode {
         _io_batch: &mut IoBatch,
     ) -> Result<()> {
         let (file, block_list_position) = self.record().file();
-        debug_assert_eq!(
-            file.fragment_index(),
-            RegInode::NO_FRAGMENT_MARKER,
-            "a page is filled only for a file whose tail is in the data area"
-        );
         // Block = idx * PAGE_SIZE / block_size; the page starts at the remainder.
         let fs = self.mount();
         let block_size = fs.image().super_block().block_size();
@@ -503,11 +498,16 @@ impl PageCacheBackend for SquashfsInode {
         let page_offset_in_block = page_start % block_size;
         let page_len = (file_size - page_start).min(PAGE_SIZE);
 
-        let block_list = BlockListStart::new(
-            file.data_block_count(block_size),
-            block_list_position,
-            file.data_block_start(),
-        );
+        let block_count = file.data_block_count(block_size);
+        if block >= block_count {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the page's block is a fragment tail, which this build does not read"
+            );
+        }
+
+        let block_list =
+            BlockListStart::new(block_count, block_list_position, file.data_block_start());
         let start = fs.meta_index().position(
             self.record().header().inode_number(),
             &block_list,
@@ -534,9 +534,9 @@ impl PageCacheBackend for SquashfsInode {
             cursor.next_block()?;
             current += 1;
         }
-        let stored = cursor
-            .next_block()?
-            .expect("the target block lies within the file");
+        let Some(stored) = cursor.next_block()? else {
+            return_errno_with_message!(Errno::EIO, "the block list ends before the page's block");
+        };
 
         if stored.stored_len() == 0 {
             locked_page.fill_zeros(0, PAGE_SIZE)?;

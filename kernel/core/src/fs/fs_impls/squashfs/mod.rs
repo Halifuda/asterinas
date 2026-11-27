@@ -28,7 +28,7 @@
 
 #![expect(
     dead_code,
-    reason = "fragment/export table accessors, Squashfs::self_weak, slice-two meta-index slots, and slice-four xattr items have no caller yet"
+    reason = "fragment/export and self_weak accessors, meta-index slots, xattr items are unused"
 )]
 
 mod format;
