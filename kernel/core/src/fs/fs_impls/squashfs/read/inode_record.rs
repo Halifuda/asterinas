@@ -143,7 +143,7 @@ impl InodeRecord {
         }
 
         let block_size = image.super_block().block_size();
-        if reg_inode.file_size() as usize % block_size == 0 {
+        if (reg_inode.file_size() as usize).is_multiple_of(block_size) {
             return_errno_with_message!(
                 Errno::EINVAL,
                 "a fragmented file's size is a block-size multiple"
