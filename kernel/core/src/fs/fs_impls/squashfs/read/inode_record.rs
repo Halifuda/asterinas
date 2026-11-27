@@ -26,7 +26,11 @@ use super::{
         inode::{DirInode, InodeHeader, InodeKind, RegInode},
         superblock::SuperBlock,
     },
+    decompress::Decompressor,
+    fragment::FragmentTable,
+    image::Image,
     metadata::{MetadataReader, MetadataRef},
+    metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
 
@@ -109,6 +113,34 @@ impl InodeRecord {
         };
 
         Ok(Self { header, body })
+    }
+
+    /// Check the record's fragment index and file size against the mount's fragment table.
+    ///
+    /// A directory and a regular file without a fragment pass unchanged;
+    /// a fragment index at or past the table's count fails, and a file whose size is
+    /// a block-size multiple cannot also carry a fragment.
+    #[expect(
+        unused_variables,
+        reason = "the fragment validation body is still `todo!()`"
+    )]
+    pub(in squashfs) fn validate_fragment(
+        &self,
+        fragments: &FragmentTable,
+        image: &Image,
+        metadata_cache: &MetadataCache,
+        decompressor: &Decompressor,
+    ) -> Result<()> {
+        let reg_inode = match &self.body {
+            InodeBody::Dir { .. } => return Ok(()),
+            InodeBody::File { reg_inode, .. } => reg_inode,
+        };
+        if reg_inode.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
+            return Ok(());
+        }
+
+        let block_size = image.super_block().block_size();
+        todo!()
     }
 
     /// Caller: SquashfsInode::metadata_impl, mode_impl, atime_impl, mtime_impl,

@@ -8,7 +8,8 @@
 //! the opened image, the one decompression handle, the metadata cache,
 //! the bounded cache of decompressed data and fragment blocks,
 //! the index of large files' block lists,
-//! the id table loaded at mount, the inode cache that keeps one inode per record,
+//! the id table loaded at mount, the fragment table loaded at mount when the image
+//! states fragments, the inode cache that keeps one inode per record,
 //! and the root inode's record read while validating the image.
 //!
 //! The value is also the whole of the filesystem's ownership.
@@ -45,9 +46,13 @@
 //!   +-> MetaIndex::new(inode_table)  no slots
 //!   |        ... side: slots are allocated lazily on the first large file
 //!   |
-//!   +-> IdTable::load(image)         <-- the only table built at mount
+//!   +-> IdTable::load(image)         <-- built at every mount
 //!   |        +- 8-byte index entries: length / strict increase / gap <= 8192 + 2
 //!   |        ... side: value blocks are not preloaded
+//!   |
+//!   +-> FragmentTable::load(image)   <-- empty when the image states no fragments
+//!   |        +- 8-byte index entries: the absolute position of each entry block
+//!   |        ... side: entry blocks are read on demand
 //!   |
 //!   +-> InodeRecord::read(root)      <-- resolves the root ref, proves it readable
 //!            +- MetadataReader -> MetadataCache (decompress on demand)
@@ -63,7 +68,7 @@
 //!   |
 //!   v
 //! mount complete
-//!   ... side: fragment / xattr / export tables are not read at mount
+//!   ... side: xattr / export tables are not read at mount
 //!   ... side: directory content and data blocks stay lazy
 //! ```
 //!
@@ -88,6 +93,7 @@ use super::{
     read::{
         data_cache::DataCache,
         decompress::{Decompressor, GZIP_COMPRESSION_ID},
+        fragment::FragmentTable,
         id::IdTable,
         image::Image,
         inode_record::InodeRecord,
@@ -114,6 +120,7 @@ pub(in squashfs) struct Squashfs {
     data_cache: DataCache,
     meta_index: MetaIndex,
     ids: IdTable,
+    fragments: FragmentTable,
     root: InodeRecord,
     inode_cache: InodeCache,
     fs_event_stats: FsEventSubscriberStats,
@@ -137,6 +144,7 @@ impl Squashfs {
         let data_cache = DataCache::new(image.super_block().block_size());
         let meta_index = MetaIndex::new(image.super_block().inode_table_start());
         let ids = IdTable::load(&image)?;
+        let fragments = FragmentTable::load(&image)?;
 
         let root_ref = MetadataRef::from_inode_ref(
             image.super_block().root_inode(),
@@ -150,6 +158,7 @@ impl Squashfs {
         })?;
         let mut reader = MetadataReader::new(&image, &metadata_cache, &decompressor, root_ref);
         let root = InodeRecord::read(&mut reader, image.super_block())?;
+        root.validate_fragment(&fragments, &image, &metadata_cache, &decompressor)?;
         let _ = ids.value(
             root.header().uid_index(),
             &image,
@@ -171,6 +180,7 @@ impl Squashfs {
             data_cache,
             meta_index,
             ids,
+            fragments,
             root,
             inode_cache: InodeCache::new(),
             fs_event_stats: FsEventSubscriberStats::new(),
@@ -213,6 +223,11 @@ impl Squashfs {
     /// Caller: inode::SquashfsInode::owner_impl, group_impl, metadata_impl. Callee: none.
     pub(in squashfs) fn ids(&self) -> &IdTable {
         &self.ids
+    }
+
+    /// Return the mount's fragment table.
+    pub(in squashfs) fn fragments(&self) -> &FragmentTable {
+        &self.fragments
     }
 
     /// Caller: SquashfsInode::lookup_impl, Squashfs::root_inode_impl. Callee: none.

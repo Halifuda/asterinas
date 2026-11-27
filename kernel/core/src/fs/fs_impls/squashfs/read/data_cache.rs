@@ -178,6 +178,15 @@ impl Drop for FillGuard<'_> {
     }
 }
 
+/// Select the decoded-length rule a cache fill and a cache hit enforce.
+#[derive(Clone, Copy, Debug)]
+enum ExpectedLength {
+    /// Accept only a block decoded to exactly the key's expected length.
+    Exact,
+    /// Accept a block not decoded past the key's expected length.
+    AtMost,
+}
+
 impl DataCache {
     /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new(block_size: usize) -> Self {
@@ -205,6 +214,62 @@ impl DataCache {
             key.expected_len() <= self.block_size,
             "no block decodes to more than the mount's block size"
         );
+
+        self.fetch_decoded(
+            image,
+            decompressor,
+            key,
+            stored_len,
+            is_uncompressed,
+            ExpectedLength::Exact,
+        )
+    }
+
+    /// Fetch a fragment block, whose decoded length may be shorter than the block size.
+    ///
+    /// The whole block is read and decompressed into a buffer of the mount's block size,
+    /// or copied whole when it is stored uncompressed; Squashfs compresses block by block,
+    /// so there is no partial decompression and only the decoded length may fall short.
+    /// The key's expected length is the mount's block size, so the entry keeps
+    /// whatever length the block decoded to; a reader checks its own slice against
+    /// that length rather than against the block size.
+    /// A zero stored length names no stored block and is an error, not an empty block.
+    /// Only the decoded-length rule differs from `fetch`; the fill and reclaim path is shared.
+    pub(in squashfs) fn fetch_fragment(
+        &self,
+        image: &Image,
+        decompressor: &Decompressor,
+        block_position: ImageOffset,
+        stored_len: usize,
+        is_uncompressed: bool,
+    ) -> Result<BlockHold<'_>> {
+        let key = BlockKey::new(block_position, self.block_size);
+        self.fetch_decoded(
+            image,
+            decompressor,
+            key,
+            stored_len,
+            is_uncompressed,
+            ExpectedLength::AtMost,
+        )
+    }
+
+    /// Fill or hit one key under the decoded-length rule its caller states.
+    ///
+    /// The hit branch checks the rule too, so a short entry published for a fragment
+    /// block can never satisfy an exact-length request.
+    fn fetch_decoded(
+        &self,
+        image: &Image,
+        decompressor: &Decompressor,
+        key: BlockKey,
+        stored_len: usize,
+        is_uncompressed: bool,
+        expected: ExpectedLength,
+    ) -> Result<BlockHold<'_>> {
+        if stored_len == 0 {
+            return_errno_with_message!(Errno::EIO, "the stored block holds no bytes");
+        }
         if stored_len > self.block_size {
             return_errno_with_message!(
                 Errno::EIO,
@@ -220,6 +285,14 @@ impl DataCache {
                 referenced,
             }) = inner.entries.get_mut(&key)
             {
+                if matches!(expected, ExpectedLength::Exact)
+                    && block.decoded_bytes().len() != key.expected_len()
+                {
+                    return_errno_with_message!(
+                        Errno::EIO,
+                        "the cached block was decoded to a length other than its expected length"
+                    );
+                }
                 *pins += 1;
                 *referenced = true;
                 return Ok(BlockHold {
@@ -265,23 +338,33 @@ impl DataCache {
         image.read_exact_at(key.block_position(), &mut stored)?;
 
         let decoded_bytes = if is_uncompressed {
-            if stored.len() != key.expected_len() {
-                return_errno_with_message!(
-                    Errno::EIO,
-                    "the uncompressed block's length differs from its expected length"
-                );
+            match expected {
+                ExpectedLength::Exact => {
+                    if stored.len() != key.expected_len() {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the uncompressed block's length differs from its expected length"
+                        );
+                    }
+                    stored
+                }
+                ExpectedLength::AtMost => todo!(),
             }
-            stored
         } else {
             let mut decoded = vec![0u8; key.expected_len()];
             let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
-            if decoded_len != key.expected_len() {
-                return_errno_with_message!(
-                    Errno::EIO,
-                    "the decompressed block's length differs from its expected length"
-                );
+            match expected {
+                ExpectedLength::Exact => {
+                    if decoded_len != key.expected_len() {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the decompressed block's length differs from its expected length"
+                        );
+                    }
+                    decoded
+                }
+                ExpectedLength::AtMost => todo!(),
             }
-            decoded
         };
 
         let block = Arc::new(CachedBlock { key, decoded_bytes });

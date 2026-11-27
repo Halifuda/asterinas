@@ -72,7 +72,7 @@ use ostd::mm::{VmIo, VmIoFill};
 use super::{
     format::{
         dir::MAX_NAME_LEN,
-        inode::{DirInode, InodeKind},
+        inode::{DirInode, InodeKind, RegInode},
     },
     fs::Squashfs,
     read::{
@@ -335,6 +335,12 @@ impl SquashfsInode {
             let mut reader =
                 MetadataReader::new(fs.image(), fs.metadata_cache(), fs.decompressor(), position);
             let record = InodeRecord::read(&mut reader, fs.image().super_block())?;
+            record.validate_fragment(
+                fs.fragments(),
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+            )?;
             let _ = fs.ids().value(
                 record.header().uid_index(),
                 fs.image(),
@@ -473,6 +479,30 @@ impl SquashfsInode {
     pub(in squashfs) fn extension_impl(&self) -> &Extension {
         &self.extension
     }
+
+    /// Read a page that lies in the file's fragment tail.
+    ///
+    /// The page's bytes begin at `page_offset_in_block` within the tail, and the tail
+    /// begins at the inode's `fragment_in_block_offset` in the decoded fragment block,
+    /// so the block slice the page needs starts at the sum of the two.
+    /// The block comes from the mount's fragment table and is fetched through
+    /// `DataCache::fetch_fragment`, which accepts a decoded length below the block size.
+    /// If the slice runs past the decoded block, the read fails with `EIO` and the page
+    /// stays out of date; on success the page receives `page_len` bytes, the rest of the
+    /// page is zeroed, and only then is the page marked up to date.
+    #[expect(
+        unused_variables,
+        reason = "the fragment tail reader is still `todo!()`"
+    )]
+    fn read_fragment_tail(
+        &self,
+        file: &RegInode,
+        page_offset_in_block: usize,
+        page_len: usize,
+        locked_page: LockedCachePage,
+    ) -> Result<()> {
+        todo!()
+    }
 }
 
 impl PageCacheBackend for SquashfsInode {
@@ -500,10 +530,7 @@ impl PageCacheBackend for SquashfsInode {
 
         let block_count = file.data_block_count(block_size);
         if block >= block_count {
-            return_errno_with_message!(
-                Errno::EIO,
-                "the page's block is a fragment tail, which this build does not read"
-            );
+            return self.read_fragment_tail(file, page_offset_in_block, page_len, locked_page);
         }
 
         let block_list =
