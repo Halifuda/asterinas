@@ -22,6 +22,7 @@ SUBDIRS := \
 	process \
 	scripts \
 	security \
+	squashfs \
 	time \
 
 ifeq ($(HOST_PLATFORM), x86_64-linux)

@@ -26,7 +26,9 @@
 #  - VNC_PORT: VNC display number, default is "42" (TCP port 5942),
 #    ignored when QEMU_DISPLAY is set;
 #  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
-#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM;
+#  - SQUASHFS_TEST_IMAGE: path to a squashfs image; when non-empty, attach it
+#    as an extra virtio-blk device (drive x5, serial "vsqfs").
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -40,6 +42,7 @@ NETDEV=${NETDEV:-"user"}
 QEMU_DISPLAY=${QEMU_DISPLAY:-"vnc=0.0.0.0:${VNC_PORT:-42}"}
 CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
+SQUASHFS_TEST_IMAGE=${SQUASHFS_TEST_IMAGE:-}
 
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "true" ] && \
    [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "false" ]; then
@@ -240,6 +243,13 @@ COMMON_QEMU_ARGS="\
     $ROOTFS_DRIVE_ARGS \
 "
 
+# Attach the squashfs smoke-test image; absent the variable, leave args unchanged.
+if [ -n "$SQUASHFS_TEST_IMAGE" ]; then
+    COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
+    -drive if=none,format=raw,id=x5,file=$SQUASHFS_TEST_IMAGE \
+"
+fi
+
 # Add xfstests drives when the selected file system needs block devices.
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
@@ -304,6 +314,19 @@ else
         $CONSOLE_ARGS \
         $IOMMU_EXTRA_ARGS \
     "
+fi
+
+# Attach the squashfs smoke-test disk, if requested, before the xfstests disks.
+if [ -n "$SQUASHFS_TEST_IMAGE" ]; then
+    if [ "$1" = "microvm" ]; then
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-device,drive=x5,serial=vsqfs \
+    "
+    else
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xd,drive=x5,serial=vsqfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+    "
+    fi
 fi
 
 # Add xfstests devices when the selected file system needs block devices.
