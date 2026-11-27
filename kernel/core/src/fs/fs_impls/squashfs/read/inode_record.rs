@@ -120,10 +120,6 @@ impl InodeRecord {
     /// A directory and a regular file without a fragment pass unchanged;
     /// a fragment index at or past the table's count fails, and a file whose size is
     /// a block-size multiple cannot also carry a fragment.
-    #[expect(
-        unused_variables,
-        reason = "the fragment validation body is still `todo!()`"
-    )]
     pub(in squashfs) fn validate_fragment(
         &self,
         fragments: &FragmentTable,
@@ -139,8 +135,29 @@ impl InodeRecord {
             return Ok(());
         }
 
+        if reg_inode.fragment_index() >= fragments.count() {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the fragment index is past the fragment table's count"
+            );
+        }
+
         let block_size = image.super_block().block_size();
-        todo!()
+        if reg_inode.file_size() as usize % block_size == 0 {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "a fragmented file's size is a block-size multiple"
+            );
+        }
+
+        fragments.lookup(
+            reg_inode.fragment_index(),
+            image,
+            metadata_cache,
+            decompressor,
+        )?;
+
+        Ok(())
     }
 
     /// Caller: SquashfsInode::metadata_impl, mode_impl, atime_impl, mtime_impl,

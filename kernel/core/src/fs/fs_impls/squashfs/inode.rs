@@ -490,10 +490,6 @@ impl SquashfsInode {
     /// If the slice runs past the decoded block, the read fails with `EIO` and the page
     /// stays out of date; on success the page receives `page_len` bytes, the rest of the
     /// page is zeroed, and only then is the page marked up to date.
-    #[expect(
-        unused_variables,
-        reason = "the fragment tail reader is still `todo!()`"
-    )]
     fn read_fragment_tail(
         &self,
         file: &RegInode,
@@ -501,7 +497,29 @@ impl SquashfsInode {
         page_len: usize,
         locked_page: LockedCachePage,
     ) -> Result<()> {
-        todo!()
+        let fs = self.mount();
+        let fragment_block = fs.fragments().lookup(
+            file.fragment_index(),
+            fs.image(),
+            fs.metadata_cache(),
+            fs.decompressor(),
+        )?;
+        let hold = fragment_block.load(fs.data_cache(), fs.image(), fs.decompressor())?;
+        let decoded = hold.decoded_bytes();
+
+        let start = file.fragment_in_block_offset() as usize + page_offset_in_block;
+        if start + page_len > decoded.len() {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the fragment slice runs past the decoded block"
+            );
+        }
+
+        locked_page.write_bytes(0, &decoded[start..start + page_len])?;
+        locked_page.fill_zeros(page_len, PAGE_SIZE - page_len)?;
+        locked_page.set_up_to_date();
+
+        Ok(())
     }
 }
 
