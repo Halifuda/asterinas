@@ -26,9 +26,10 @@
 //! | [`inode_cache`] | The per-mount inode cache that keeps one inode object per image record |
 //! | [`read`] | Reading the image, its metadata stream, and the records built on them |
 
-// Nothing below this module is reachable until `SquashfsType::create` opens an
-// image, so every item of the subtree is dead code until then.
-#![expect(dead_code, reason = "nothing constructs a Squashfs value yet")]
+#![expect(
+    dead_code,
+    reason = "fragment/export table accessors, Squashfs::self_weak, slice-two meta-index slots, and slice-four xattr items have no caller yet"
+)]
 
 mod format;
 mod fs;

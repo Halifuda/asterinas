@@ -21,7 +21,6 @@
 //! time its number is looked up.
 //! The cache belongs to one mount and dies with it.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::{
@@ -39,16 +38,27 @@ pub(in squashfs) struct InodeCache {
 impl InodeCache {
     /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new() -> Self {
-        todo!()
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+        }
     }
 
     /// Caller: SquashfsInode::lookup_impl, fs::Squashfs::root_inode_impl. Callee: none.
     pub(in squashfs) fn lookup(&self, inode_number: u64) -> Option<Arc<dyn Inode>> {
-        todo!()
+        self.entries
+            .lock()
+            .get(&inode_number)
+            .and_then(|inode| inode.upgrade())
     }
 
     /// Caller: SquashfsInode::lookup_impl, fs::Squashfs::root_inode_impl. Callee: none.
     pub(in squashfs) fn insert(&self, inode_number: u64, inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
-        todo!()
+        let mut entries = self.entries.lock();
+        if let Some(winner) = entries.get(&inode_number).and_then(|inode| inode.upgrade()) {
+            return winner;
+        }
+
+        entries.insert(inode_number, Arc::downgrade(&inode));
+        inode
     }
 }
