@@ -155,6 +155,18 @@ impl Squashfs {
         })?;
         let mut reader = MetadataReader::new(&image, &metadata_cache, &decompressor, root_ref);
         let root = InodeRecord::read(&mut reader, image.super_block())?;
+        let _ = ids.value(
+            root.header().uid_index(),
+            &image,
+            &metadata_cache,
+            &decompressor,
+        )?;
+        let _ = ids.value(
+            root.header().gid_index(),
+            &image,
+            &metadata_cache,
+            &decompressor,
+        )?;
 
         Ok(Arc::new_cyclic(|self_weak| Self {
             device_id,

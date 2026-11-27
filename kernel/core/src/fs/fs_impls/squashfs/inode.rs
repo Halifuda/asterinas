@@ -335,6 +335,18 @@ impl SquashfsInode {
             let mut reader =
                 MetadataReader::new(fs.image(), fs.metadata_cache(), fs.decompressor(), position);
             let record = InodeRecord::read(&mut reader, fs.image().super_block())?;
+            let _ = fs.ids().value(
+                record.header().uid_index(),
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+            )?;
+            let _ = fs.ids().value(
+                record.header().gid_index(),
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+            )?;
             let inode_number = record.inode_number();
             let fs_weak = Arc::downgrade(&fs);
             let inode = Arc::new_cyclic(|self_weak| {
