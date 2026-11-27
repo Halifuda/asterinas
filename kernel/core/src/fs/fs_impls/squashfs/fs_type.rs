@@ -6,10 +6,9 @@
 //! declares that the filesystem needs a disk, and answers a mount request;
 //! [`init`] installs it in the registry.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
-
 use aster_systree::SysNode;
 
+use super::fs::Squashfs;
 use crate::{
     fs::vfs::{
         file_system::FileSystem,
@@ -39,11 +38,8 @@ impl FsType for SquashfsType {
     }
 
     fn create(&self, fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
-        // TODO: build the mount from the device once opening an image is implemented.
-        Err(Error::with_message(
-            Errno::EINVAL,
-            "squashfs mounting is not implemented yet",
-        ))
+        let device = fs_creation_ctx.resolve_block_device()?.clone();
+        Squashfs::open(device).map(|fs| fs as Arc<dyn FileSystem>)
     }
 
     fn sysnode(&self) -> Option<Arc<dyn SysNode>> {

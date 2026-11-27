@@ -34,6 +34,7 @@ use crate::prelude::*;
 const S_IFMT: u16 = 0o170_000;
 
 /// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
+#[derive(Clone)]
 pub(in squashfs) enum InodeBody {
     /// Owner: InodeBody. Users: InodeRecord::file.
     File {
@@ -50,6 +51,7 @@ pub(in squashfs) enum InodeBody {
 }
 
 /// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
+#[derive(Clone)]
 pub(in squashfs) struct InodeRecord {
     header: InodeHeader,
     body: InodeBody,

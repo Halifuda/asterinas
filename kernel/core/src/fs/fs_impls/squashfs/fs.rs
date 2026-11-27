@@ -31,17 +31,14 @@
 //! mount(2)
 //!   |
 //!   v
-//! FsType::create -----------------[current] EINVAL (this build refuses mount)
-//!   |
-//!   v
-//! Squashfs::open
+//! FsType::create -> Squashfs::open
 //!   |
 //!   +-> Image::open -- read_exact_at(0, 96) --> SuperBlock::decode
 //!   |        |                                  length -> magic -> version -> geometry
 //!   |        +- stored_bytes <= device length --+
 //!   |
 //!   +-> Decompressor::new(compression_id)
-//!   |        ... side: codec backend is bound here once chosen
+//!   |        ... side: the gzip backend (miniz_oxide zlib) is bound here per PROTOCOL 5.11
 //!   |
 //!   +-> MetadataCache::new()         empty
 //!   +-> DataCache::new(block_size)   empty (8 entries / 8 x block_size)
@@ -76,18 +73,26 @@
 //! A root that cannot be read fails the mount rather than the first lookup,
 //! because a filesystem whose root cannot be read has nothing to offer.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::sync::Arc;
 
 use aster_block::BlockDevice;
+use device_id::DeviceId;
 
 use super::{
+    fs_type::SQUASHFS_NAME,
+    inode::SquashfsInode,
     inode_cache::InodeCache,
     read::{
-        data_cache::DataCache, decompress::Decompressor, id::IdTable, image::Image,
-        inode_record::InodeRecord, meta_index::MetaIndex, metadata_cache::MetadataCache,
+        data_cache::DataCache,
+        decompress::Decompressor,
+        id::IdTable,
+        image::Image,
+        inode_record::InodeRecord,
+        meta_index::MetaIndex,
+        metadata::{MetadataReader, MetadataRef},
+        metadata_cache::MetadataCache,
     },
 };
 use crate::{
@@ -98,8 +103,16 @@ use crate::{
     prelude::*,
 };
 
+/// Report the magic word the VFS answers `statfs` with.
+const SQUASHFS_MAGIC: u64 = 0x7371_7368;
+
+/// State the longest name the format stores.
+const SQUASHFS_NAME_LEN: usize = 256;
+
 /// Produced by: Squashfs::open. Users: impl_for_vfs, inode::SquashfsInode.
 pub(in squashfs) struct Squashfs {
+    /// Hold the id of the device the image was opened on.
+    device_id: DeviceId,
     image: Image,
     decompressor: Decompressor,
     metadata_cache: MetadataCache,
@@ -116,78 +129,143 @@ impl Squashfs {
     /// Caller: SquashfsType::create. Callee: Image::open, Decompressor::new, MetadataCache::new,
     /// DataCache::new, InodeCache::new, InodeRecord::read, MetadataRef::from_inode_ref.
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
-        todo!()
+        let device_id = device.id();
+        let image = Image::open(device)?;
+
+        let compression_id = image.super_block().compression_id();
+        if compression_id != 1 {
+            return_errno_with_message!(Errno::EINVAL, "the compression id is not gzip");
+        }
+
+        let decompressor = Decompressor::new(compression_id);
+        let metadata_cache = MetadataCache::new();
+        let data_cache = DataCache::new(image.super_block().block_size());
+        let meta_index = MetaIndex::new(image.super_block().inode_table_start());
+        let ids = IdTable::load(&image)?;
+
+        let root_ref = MetadataRef::from_inode_ref(
+            image.super_block().root_inode(),
+            image.super_block().inode_table_start(),
+        )
+        .ok_or_else(|| {
+            Error::with_message(
+                Errno::EIO,
+                "the root inode reference lies past its metadata block",
+            )
+        })?;
+        let mut reader = MetadataReader::new(&image, &metadata_cache, &decompressor, root_ref);
+        let root = InodeRecord::read(&mut reader, image.super_block())?;
+
+        Ok(Arc::new_cyclic(|self_weak| Self {
+            device_id,
+            image,
+            decompressor,
+            metadata_cache,
+            data_cache,
+            meta_index,
+            ids,
+            root,
+            inode_cache: InodeCache::new(),
+            fs_event_stats: FsEventSubscriberStats::new(),
+            self_weak: self_weak.clone(),
+        }))
+    }
+
+    /// Return the id of the device the image was opened on.
+    pub(in squashfs) fn device_id(&self) -> DeviceId {
+        self.device_id
     }
 
     /// Caller: inode::SquashfsInode::read_page_async. Callee: none.
     pub(in squashfs) fn image(&self) -> &Image {
-        todo!()
+        &self.image
     }
 
     /// Caller: inode::SquashfsInode::read_page_async, lookup_impl, readdir_impl,
     /// metadata_impl. Callee: none.
     pub(in squashfs) fn decompressor(&self) -> &Decompressor {
-        todo!()
+        &self.decompressor
     }
 
     /// Caller: inode::SquashfsInode::read_page_async, lookup_impl, readdir_impl,
     /// metadata_impl. Callee: none.
     pub(in squashfs) fn metadata_cache(&self) -> &MetadataCache {
-        todo!()
+        &self.metadata_cache
     }
 
     /// Caller: read::block_list::StoredBlock::load. Callee: none.
     pub(in squashfs) fn data_cache(&self) -> &DataCache {
-        todo!()
+        &self.data_cache
     }
 
     /// Caller: inode::SquashfsInode::read_page_async. Callee: none.
     pub(in squashfs) fn meta_index(&self) -> &MetaIndex {
-        todo!()
+        &self.meta_index
     }
 
     /// Caller: inode::SquashfsInode::owner_impl, group_impl, metadata_impl. Callee: none.
     pub(in squashfs) fn ids(&self) -> &IdTable {
-        todo!()
+        &self.ids
     }
 
     /// Caller: SquashfsInode::lookup_impl, Squashfs::root_inode_impl. Callee: none.
     pub(in squashfs) fn inode_cache(&self) -> &InodeCache {
-        todo!()
+        &self.inode_cache
     }
 
     /// Caller: inode::SquashfsInode::new. Callee: none.
     pub(in squashfs) fn self_weak(&self) -> &Weak<Squashfs> {
-        todo!()
+        &self.self_weak
     }
 
     /// Caller: FileSystem::fs_event_subscriber_stats via impl_for_vfs. Callee: none.
     pub(in squashfs) fn fs_event_stats_impl(&self) -> &FsEventSubscriberStats {
-        todo!()
+        &self.fs_event_stats
     }
 
     /// Caller: FileSystem::name via impl_for_vfs. Callee: none.
     pub(in squashfs) fn name_impl(&self) -> &'static str {
-        todo!()
+        SQUASHFS_NAME
     }
 
     /// Caller: FileSystem::sync via impl_for_vfs. Callee: none.
     pub(in squashfs) fn sync_impl(&self) -> Result<()> {
-        todo!()
+        Ok(())
     }
 
     /// Caller: FileSystem::root_inode via impl_for_vfs. Callee: InodeCache::lookup, insert.
     pub(in squashfs) fn root_inode_impl(&self) -> Arc<dyn Inode> {
-        todo!()
+        let inode_number = self.root.inode_number();
+        if let Some(inode) = self.inode_cache.lookup(inode_number) {
+            return inode;
+        }
+
+        let record = self.root.clone();
+        let fs = self.self_weak.clone();
+        let inode = Arc::new_cyclic(|self_weak| {
+            SquashfsInode::new(record, fs, self_weak)
+                .expect("the root inode is a directory and builds no page cache")
+        });
+        self.inode_cache.insert(inode_number, inode)
     }
 
     /// Caller: FileSystem::sb via impl_for_vfs. Callee: none.
     pub(in squashfs) fn super_block_impl(&self) -> VfsSuperBlock {
-        todo!()
+        let super_block = self.image.super_block();
+        let block_size = super_block.block_size();
+        let mut sb = VfsSuperBlock::new(
+            SQUASHFS_MAGIC,
+            block_size,
+            SQUASHFS_NAME_LEN,
+            self.device_id(),
+        );
+        sb.blocks = (super_block.stored_bytes() as usize).div_ceil(block_size);
+        sb.files = super_block.inodes() as usize;
+        sb
     }
 
     /// Caller: FileSystem::flags via impl_for_vfs. Callee: none.
     pub(in squashfs) fn flags_impl(&self) -> FsFlags {
-        todo!()
+        FsFlags::RDONLY
     }
 }
