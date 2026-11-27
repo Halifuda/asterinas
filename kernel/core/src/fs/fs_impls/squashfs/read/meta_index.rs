@@ -102,7 +102,13 @@ pub(in squashfs) struct MetaIndex {
 impl MetaIndex {
     /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new(inode_table_start: ImageOffset) -> Self {
-        todo!()
+        Self {
+            inode_table_start,
+            state: Mutex::new(MetaIndexState {
+                slots: None,
+                next: 0,
+            }),
+        }
     }
 
     /// Caller: inode::read_page_async. Callee: MetaIndex::acquire, MetaIndexClaim::fill,
@@ -116,9 +122,9 @@ impl MetaIndex {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<Option<MetaIndexPosition>> {
-        // Take slots in rounds: acquire, clear, fill; stop when a point reaches the
-        // target, no slot is free, or a round records no point.
-        todo!()
+        // TODO(slice two): take slots in rounds (acquire, clear, fill) until a
+        // point reaches the target, no slot is free, or a round records no point.
+        Ok(None)
     }
 
     /// Caller: MetaIndex::position. Callee: none.
@@ -259,22 +265,26 @@ impl BlockListStart {
         block_list_position: MetadataRef,
         data_block_start: ImageOffset,
     ) -> Self {
-        todo!()
+        Self {
+            block_count,
+            block_list_position,
+            data_block_start,
+        }
     }
 
     /// Caller: MetaIndex::position, BlockListCursor::new. Callee: none.
     pub(in squashfs) fn block_count(&self) -> usize {
-        todo!()
+        self.block_count
     }
 
     /// Caller: MetaIndex::position, BlockListCursor::new. Callee: none.
     pub(in squashfs) fn block_list_position(&self) -> MetadataRef {
-        todo!()
+        self.block_list_position
     }
 
     /// Caller: MetaIndex::position, BlockListCursor::new. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        todo!()
+        self.data_block_start
     }
 }
 
