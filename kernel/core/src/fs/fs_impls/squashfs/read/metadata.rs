@@ -19,11 +19,12 @@
 //! All three add the table's position once and leave the block-offset bound to
 //! [`MetadataRef::new`].
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    super::format::{inode::InodeRef, superblock::ImageOffset, xattr::XattrRef},
+    super::format::{
+        block::METADATA_BLOCK_SIZE, inode::InodeRef, superblock::ImageOffset, xattr::XattrRef,
+    },
     decompress::Decompressor,
     image::Image,
     metadata_cache::MetadataCache,
@@ -41,7 +42,14 @@ pub(in squashfs) struct MetadataRef {
 impl MetadataRef {
     /// Caller: MetadataRef::from_relative, XattrIdTable::lookup. Callee: none.
     pub(super) fn new(block_position: ImageOffset, in_block_offset: usize) -> Option<Self> {
-        todo!()
+        if in_block_offset >= METADATA_BLOCK_SIZE {
+            return None;
+        }
+
+        Some(Self {
+            block_position,
+            in_block_offset,
+        })
     }
 
     /// Caller: MetadataRef::from_inode_ref, from_table_offset, from_xattr_ref.
@@ -51,7 +59,8 @@ impl MetadataRef {
         in_block_offset: u16,
         table_start: ImageOffset,
     ) -> Option<Self> {
-        todo!()
+        let block_position = table_start.checked_add(relative_offset)?;
+        Self::new(block_position, usize::from(in_block_offset))
     }
 
     /// Caller: fs::Squashfs::open, SquashfsInode::lookup_impl.
@@ -94,12 +103,12 @@ impl MetadataRef {
 
     /// Caller: MetadataReader::read_exact, MetaEntry::record. Callee: none.
     pub(super) fn block_position(&self) -> ImageOffset {
-        todo!()
+        self.block_position
     }
 
     /// Caller: MetadataReader::read_exact, MetaEntry::record. Callee: none.
     pub(super) fn in_block_offset(&self) -> usize {
-        todo!()
+        self.in_block_offset
     }
 }
 
@@ -119,18 +128,50 @@ impl<'a> MetadataReader<'a> {
         decompressor: &'a Decompressor,
         position: MetadataRef,
     ) -> Self {
-        todo!()
+        Self {
+            image,
+            cache,
+            decompressor,
+            position,
+        }
     }
 
     /// Caller: DirCursor::position, BlockListCursor::new. Callee: none.
     pub(super) fn position(&self) -> MetadataRef {
-        todo!()
+        self.position
     }
 
     /// Caller: InodeRecord::read, DirCursor::next_entry, MetaIndexClaim::fill.
     /// Callee: MetadataCache::fetch.
     pub(super) fn read_exact(&mut self, out: &mut [u8]) -> Result<()> {
         // A block that runs out continues at the next stored block; there is no padding.
-        todo!()
+        let mut remaining = out;
+        while !remaining.is_empty() {
+            let block = self.cache.fetch(
+                self.image,
+                self.position.block_position(),
+                self.decompressor,
+            )?;
+            let offset = self.position.in_block_offset();
+            if !block.contains_offset(offset) {
+                return_errno_with_message!(Errno::EIO, "the metadata offset is past its block");
+            }
+
+            let decoded = block.decoded_bytes();
+            let take = (decoded.len() - offset).min(remaining.len());
+            let (head, tail) = remaining.split_at_mut(take);
+            head.copy_from_slice(&decoded[offset..offset + take]);
+            remaining = tail;
+
+            self.position = if offset + take == decoded.len() {
+                MetadataRef::new(block.next_block_position(), 0)
+                    .expect("a metadata block starts at offset zero")
+            } else {
+                MetadataRef::new(block.block_position(), offset + take)
+                    .expect("an offset below the decoded length is below 8192")
+            };
+        }
+
+        Ok(())
     }
 }

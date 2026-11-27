@@ -10,12 +10,12 @@
 //!
 //! This module is also where a mount starts.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::sync::Arc;
 
-use aster_block::BlockDevice;
+use aster_block::{BlockDevice, SECTOR_SIZE};
+use ostd::mm::VmIo;
 
 use super::super::format::superblock::{ImageOffset, SuperBlock};
 use crate::prelude::*;
@@ -30,16 +30,53 @@ impl Image {
     /// Caller: fs::Squashfs::open. Callee: SuperBlock::decode, Image::read_exact_at.
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Self> {
         // Read the record at position zero first; it states the bound every read obeys.
-        todo!()
+        let mut bytes = vec![0u8; SuperBlock::SIZE];
+        device
+            .read(0, &mut VmWriter::from(bytes.as_mut_slice()).to_fallible())
+            .map_err(|_| Error::with_message(Errno::EIO, "the superblock could not be read"))?;
+
+        let super_block = SuperBlock::decode(&bytes).ok_or_else(|| {
+            Error::with_message(
+                Errno::EINVAL,
+                "the image does not start with a Squashfs superblock",
+            )
+        })?;
+
+        let capacity = device.metadata().nr_sectors.saturating_mul(SECTOR_SIZE);
+        if super_block.stored_bytes() > capacity as u64 {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "the image claims more bytes than the device holds"
+            );
+        }
+
+        Ok(Self {
+            device,
+            super_block,
+        })
     }
 
     /// Caller: DirCursor::new, BlockListCursor::new. Callee: none.
     pub(in squashfs) fn super_block(&self) -> &SuperBlock {
-        todo!()
+        &self.super_block
     }
 
     /// Caller: Image::open, MetadataCache::fetch, DataCache::fetch, IdTable::load. Callee: none.
     pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
-        todo!()
+        let offset = usize::try_from(position).map_err(|_| {
+            Error::with_message(Errno::EIO, "the image position does not fit in memory")
+        })?;
+        let end = position.checked_add(out.len() as u64).ok_or_else(|| {
+            Error::with_message(Errno::EIO, "the image read overflows its position")
+        })?;
+        if end > self.super_block.stored_bytes() {
+            return_errno_with_message!(Errno::EIO, "the image read runs past the stored bytes");
+        }
+
+        self.device
+            .read(offset, &mut VmWriter::from(out).to_fallible())
+            .map_err(|_| Error::with_message(Errno::EIO, "the image could not be read"))?;
+
+        Ok(())
     }
 }
