@@ -17,47 +17,52 @@
 //! This module keeps the walk in the reported numbering,
 //! because that is what a caller hands back to resume it.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::string::String;
 
 use super::{
-    super::format::inode::{DirInode, InodeKind, InodeRef},
+    super::format::{
+        dir::{DirEntryHeader, DirHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN},
+        inode::{DirInode, InodeKind, InodeRef},
+    },
     decompress::Decompressor,
     image::Image,
-    metadata::MetadataReader,
+    metadata::{MetadataReader, MetadataRef},
     metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
+
+/// Bound the entry types the directory table defines, zero meaning unknown.
+const MAX_ENTRY_TYPE: u16 = 7;
 
 /// Produced by: DirCursor::next_entry. Users: SquashfsInode::lookup_impl, readdir_impl.
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
     inode_number: u64,
-    kind: InodeKind,
+    kind: Option<InodeKind>,
     name: String,
 }
 
 impl DirEntry {
     /// Caller: SquashfsInode::lookup_impl. Callee: none.
     pub(in squashfs) fn inode_ref(&self) -> InodeRef {
-        todo!()
+        self.inode_ref
     }
 
     /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
     pub(in squashfs) fn inode_number(&self) -> u64 {
-        todo!()
+        self.inode_number
     }
 
     /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
-    pub(in squashfs) fn kind(&self) -> InodeKind {
-        todo!()
+    pub(in squashfs) fn kind(&self) -> Option<InodeKind> {
+        self.kind
     }
 
     /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
     pub(in squashfs) fn name(&self) -> &str {
-        todo!()
+        &self.name
     }
 }
 
@@ -66,6 +71,12 @@ pub(in squashfs) struct DirCursor<'a> {
     reader: MetadataReader<'a>,
     remaining: usize,
     consumed: usize,
+    /// Resume the walk after entries that end at or before this external offset.
+    resume_at: usize,
+    /// Hold the run whose entries are still being walked, if a run is open.
+    run_header: Option<DirHeader>,
+    /// Count the entries of the open run that have not been read yet.
+    run_entries_left: u32,
 }
 
 impl<'a> DirCursor<'a> {
@@ -77,18 +88,142 @@ impl<'a> DirCursor<'a> {
         decompressor: &'a Decompressor,
         inode: &DirInode,
         start: usize,
-    ) -> Self {
-        todo!()
+    ) -> Result<Self> {
+        let position = MetadataRef::from_table_offset(
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+            image.super_block().directory_table_start(),
+        )
+        .ok_or_else(|| {
+            Error::with_message(
+                Errno::EIO,
+                "the directory offset is past its metadata block",
+            )
+        })?;
+        let content_len = usize::from(inode.stored_size_plus_dot_entries()).saturating_sub(3);
+
+        Ok(Self {
+            reader: MetadataReader::new(image, cache, decompressor, position),
+            remaining: content_len,
+            consumed: 0,
+            resume_at: start,
+            run_header: None,
+            run_entries_left: 0,
+        })
     }
 
     /// Caller: SquashfsInode::readdir_impl. Callee: MetadataReader::position.
     pub(in squashfs) fn position(&self) -> usize {
-        todo!()
+        self.consumed + 3
     }
 
     /// Caller: lookup_impl, readdir_impl. Callee: DirHeader::decode, DirEntryHeader::decode,
     /// InodeRef::from_parts, MetadataReader::read_exact, InodeKind::from_dir_entry_type.
     pub(in squashfs) fn next_entry(&mut self) -> Result<Option<DirEntry>> {
-        todo!()
+        loop {
+            let header = match self.run_header {
+                Some(header) => header,
+                None => {
+                    if self.remaining == 0 {
+                        return Ok(None);
+                    }
+                    if self.remaining < DirHeader::SIZE {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the directory content ends inside a run header"
+                        );
+                    }
+
+                    let mut header_bytes = vec![0u8; DirHeader::SIZE];
+                    self.reader.read_exact(&mut header_bytes)?;
+                    self.remaining -= DirHeader::SIZE;
+                    self.consumed += DirHeader::SIZE;
+                    let header = DirHeader::decode(&header_bytes)
+                        .expect("the header buffer is exactly its size");
+
+                    let count = header.entry_count();
+                    if count > MAX_ENTRIES_PER_HEADER {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the run header covers more entries than the format allows"
+                        );
+                    }
+                    self.run_header = Some(header);
+                    self.run_entries_left = count;
+                    header
+                }
+            };
+
+            if self.remaining < DirEntryHeader::SIZE {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the directory content ends inside an entry"
+                );
+            }
+
+            let mut entry_bytes = vec![0u8; DirEntryHeader::SIZE];
+            self.reader.read_exact(&mut entry_bytes)?;
+            self.remaining -= DirEntryHeader::SIZE;
+            self.consumed += DirEntryHeader::SIZE;
+            let entry_header =
+                DirEntryHeader::decode(&entry_bytes).expect("the entry buffer is exactly its size");
+
+            let name_len = entry_header.name_len();
+            if name_len > MAX_NAME_LEN {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the entry name is longer than the format allows"
+                );
+            }
+            if self.remaining < name_len {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the directory content ends inside an entry name"
+                );
+            }
+
+            let mut name_bytes = vec![0u8; name_len];
+            self.reader.read_exact(&mut name_bytes)?;
+            self.remaining -= name_len;
+            self.consumed += name_len;
+
+            self.run_entries_left -= 1;
+            if self.run_entries_left == 0 {
+                self.run_header = None;
+            }
+
+            let entry_type = entry_header.entry_type();
+            if entry_type > MAX_ENTRY_TYPE {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the entry type is outside the directory table's range"
+                );
+            }
+
+            if self.position() <= self.resume_at {
+                continue;
+            }
+
+            let inode_ref = InodeRef::from_parts(
+                u64::from(header.inode_table_offset()),
+                entry_header.in_block_offset(),
+            )
+            .expect("a 32-bit table offset fits the 48-bit reference");
+            let inode_number = u64::from(
+                header
+                    .first_entry_inode_number()
+                    .wrapping_add(entry_header.inode_number_delta() as i32 as u32),
+            );
+            let name = String::from_utf8(name_bytes).map_err(|_| {
+                Error::with_message(Errno::EIO, "the entry name is not valid UTF-8")
+            })?;
+
+            return Ok(Some(DirEntry {
+                inode_ref,
+                inode_number,
+                kind: InodeKind::from_dir_entry_type(entry_type),
+                name,
+            }));
+        }
     }
 }

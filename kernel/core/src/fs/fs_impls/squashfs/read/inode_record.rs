@@ -19,7 +19,6 @@
 //! The resulting value is the `InodeRecord` the rest of the mount carries,
 //! already validated against the superblock the mount accepted.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use super::{
@@ -30,6 +29,9 @@ use super::{
     metadata::{MetadataReader, MetadataRef},
 };
 use crate::prelude::*;
+
+/// Mask the file type bits a mode word must leave zero.
+const S_IFMT: u16 = 0o170_000;
 
 /// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
 pub(in squashfs) enum InodeBody {
@@ -60,33 +62,86 @@ impl InodeRecord {
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
     ) -> Result<Self> {
-        todo!()
+        let mut header_bytes = vec![0u8; InodeHeader::SIZE];
+        reader.read_exact(&mut header_bytes)?;
+        let header =
+            InodeHeader::decode(&header_bytes).expect("the header buffer is exactly its size");
+
+        let kind = InodeKind::from_inode_type(header.inode_type())
+            .ok_or_else(|| Error::with_message(Errno::EINVAL, "the inode type is unknown"))?;
+        if header.inode_number() == 0 {
+            return_errno_with_message!(Errno::EINVAL, "the inode number is zero");
+        }
+        if header.mode() & S_IFMT != 0 {
+            return_errno_with_message!(Errno::EIO, "the mode restates the inode type");
+        }
+        if header.uid_index() >= super_block.no_ids() || header.gid_index() >= super_block.no_ids()
+        {
+            return_errno_with_message!(Errno::EINVAL, "an id index is past the id table's count");
+        }
+
+        let body = match kind {
+            InodeKind::File => {
+                let mut body_bytes = vec![0u8; RegInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let reg_inode =
+                    RegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::File {
+                    reg_inode,
+                    block_list_position: reader.position(),
+                }
+            }
+            InodeKind::Dir => {
+                let mut body_bytes = vec![0u8; DirInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let dir_inode =
+                    DirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::Dir { dir_inode }
+            }
+            _ => {
+                return_errno_with_message!(
+                    Errno::EINVAL,
+                    "the inode type is not read by this mount"
+                );
+            }
+        };
+
+        Ok(Self { header, body })
     }
 
     /// Caller: SquashfsInode::metadata_impl, mode_impl, atime_impl, mtime_impl,
     /// ctime_impl. Callee: none.
     pub(in squashfs) fn header(&self) -> &InodeHeader {
-        todo!()
+        &self.header
     }
 
     /// Caller: SquashfsInode::type_impl. Callee: none.
     pub(in squashfs) fn body(&self) -> &InodeBody {
-        todo!()
+        &self.body
     }
 
     /// Caller: SquashfsInode::read_page_async, size_impl. Callee: none.
     pub(in squashfs) fn file(&self) -> (&RegInode, MetadataRef) {
-        todo!()
+        let file = match &self.body {
+            InodeBody::File {
+                reg_inode,
+                block_list_position,
+            } => Some((reg_inode, *block_list_position)),
+            InodeBody::Dir { .. } => None,
+        };
+
+        file.expect("a directory inode has no file body")
     }
 
     /// Caller: SquashfsInode::type_impl. Callee: InodeHeader::inode_type.
     pub(in squashfs) fn kind(&self) -> InodeKind {
-        todo!()
+        InodeKind::from_inode_type(self.header.inode_type())
+            .expect("the type word was checked when the record was read")
     }
 
     /// Caller: SquashfsInode::ino_impl, fs::Squashfs::root_inode_impl.
     /// Callee: InodeHeader::inode_number.
     pub(in squashfs) fn inode_number(&self) -> u64 {
-        todo!()
+        u64::from(self.header.inode_number())
     }
 }
