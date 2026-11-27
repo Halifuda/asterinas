@@ -108,14 +108,14 @@ impl InodeRef {
     /// Users: read::inode_record::InodeRecord::read.
     pub(in squashfs) const SIZE: usize = 8;
 
-    /// Start the table-relative offset at the first byte of the reference.
-    const INODE_TABLE_OFFSET_POS: usize = 0;
-    /// Give the table-relative offset its six-byte, 48-bit width.
-    const INODE_TABLE_OFFSET_WIDTH: usize = 6;
-    /// Start the in-block offset right after the table-relative offset.
-    const IN_BLOCK_OFFSET_POS: usize = 6;
+    /// Start the in-block offset at the first byte of the reference.
+    const IN_BLOCK_OFFSET_POS: usize = 0;
     /// Give the in-block offset two bytes.
     const IN_BLOCK_OFFSET_WIDTH: usize = 2;
+    /// Start the table-relative offset right after the in-block offset.
+    const INODE_TABLE_OFFSET_POS: usize = 2;
+    /// Give the table-relative offset its six-byte, 48-bit width.
+    const INODE_TABLE_OFFSET_WIDTH: usize = 6;
     /// Bound the table-relative offset to the 48 bits the image stores.
     const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * Self::INODE_TABLE_OFFSET_WIDTH);
 
@@ -124,24 +124,13 @@ impl InodeRef {
         if bytes.len() != Self::SIZE {
             return None;
         }
-        // Zero-extend the 48-bit field into the low six bytes of an eight-byte word.
-        let inode_table_offset = u64::from_le_bytes([
-            bytes[Self::INODE_TABLE_OFFSET_POS],
-            bytes[Self::INODE_TABLE_OFFSET_POS + 1],
-            bytes[Self::INODE_TABLE_OFFSET_POS + 2],
-            bytes[Self::INODE_TABLE_OFFSET_POS + 3],
-            bytes[Self::INODE_TABLE_OFFSET_POS + 4],
-            bytes[Self::INODE_TABLE_OFFSET_POS + 5],
-            0,
-            0,
-        ]);
-        let in_block_offset = u16::from_le_bytes(
-            bytes[Self::IN_BLOCK_OFFSET_POS
-                ..Self::IN_BLOCK_OFFSET_POS + Self::IN_BLOCK_OFFSET_WIDTH]
+        // The low 16 bits are the in-block offset; the high 48 bits are the table offset.
+        let value = u64::from_le_bytes(
+            bytes[..Self::SIZE]
                 .try_into()
                 .expect("the reference width is checked"),
         );
-        Self::from_parts(inode_table_offset, in_block_offset)
+        Self::from_parts(value >> 16, (value & 0xffff) as u16)
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
@@ -168,12 +157,14 @@ impl InodeRef {
 
 // Tiling: the fields start where the previous one ends and fill the record exactly.
 const _: () = {
-    assert!(InodeRef::INODE_TABLE_OFFSET_POS == 0);
+    assert!(InodeRef::IN_BLOCK_OFFSET_POS == 0);
     assert!(
-        InodeRef::INODE_TABLE_OFFSET_POS + InodeRef::INODE_TABLE_OFFSET_WIDTH
-            == InodeRef::IN_BLOCK_OFFSET_POS
+        InodeRef::IN_BLOCK_OFFSET_POS + InodeRef::IN_BLOCK_OFFSET_WIDTH
+            == InodeRef::INODE_TABLE_OFFSET_POS
     );
-    assert!(InodeRef::IN_BLOCK_OFFSET_POS + InodeRef::IN_BLOCK_OFFSET_WIDTH == InodeRef::SIZE);
+    assert!(
+        InodeRef::INODE_TABLE_OFFSET_POS + InodeRef::INODE_TABLE_OFFSET_WIDTH == InodeRef::SIZE
+    );
 };
 
 /// Produced by: InodeHeader::decode. Users: read::inode_record::InodeRecord.
