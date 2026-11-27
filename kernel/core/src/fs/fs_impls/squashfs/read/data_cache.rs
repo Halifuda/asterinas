@@ -349,12 +349,10 @@ impl DataCache {
                     stored
                 }
                 ExpectedLength::AtMost => {
-                    if stored.len() > key.expected_len() {
-                        return_errno_with_message!(
-                            Errno::EIO,
-                            "the uncompressed block is longer than its expected length"
-                        );
-                    }
+                    debug_assert!(
+                        stored.len() <= key.expected_len(),
+                        "an at-most block is no longer than its key's expected length"
+                    );
                     stored
                 }
             }
@@ -372,12 +370,10 @@ impl DataCache {
                     decoded
                 }
                 ExpectedLength::AtMost => {
-                    if decoded_len > key.expected_len() {
-                        return_errno_with_message!(
-                            Errno::EIO,
-                            "the decompressed block is longer than its expected length"
-                        );
-                    }
+                    debug_assert!(
+                        decoded_len <= key.expected_len(),
+                        "a block never decodes past its key's expected length"
+                    );
                     // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
                     // padding, which a fragment reader would otherwise take for block bytes.
                     decoded.truncate(decoded_len);

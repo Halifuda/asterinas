@@ -118,8 +118,9 @@ impl InodeRecord {
     /// Check the record's fragment index and file size against the mount's fragment table.
     ///
     /// A directory and a regular file without a fragment pass unchanged;
-    /// a fragment index at or past the table's count fails, and a file whose size is
-    /// a block-size multiple cannot also carry a fragment.
+    /// a file whose size is a block-size multiple cannot also carry a fragment,
+    /// a fragment index at or past the table's count fails,
+    /// and a fragment entry that cannot be read or decoded fails here too.
     pub(in squashfs) fn validate_fragment(
         &self,
         fragments: &FragmentTable,
@@ -135,13 +136,6 @@ impl InodeRecord {
             return Ok(());
         }
 
-        if reg_inode.fragment_index() >= fragments.count() {
-            return_errno_with_message!(
-                Errno::EIO,
-                "the fragment index is past the fragment table's count"
-            );
-        }
-
         let block_size = image.super_block().block_size();
         if (reg_inode.file_size() as usize).is_multiple_of(block_size) {
             return_errno_with_message!(
@@ -150,6 +144,15 @@ impl InodeRecord {
             );
         }
 
+        if reg_inode.fragment_index() >= fragments.count() {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the fragment index is past the fragment table's count"
+            );
+        }
+
+        // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
+        // rather than at the first tail read (F-07/F-08).
         fragments.lookup(
             reg_inode.fragment_index(),
             image,
