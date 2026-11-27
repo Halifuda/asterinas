@@ -505,7 +505,8 @@ static int op_erofs(const char *mnt)
 	path_join(renamed, mnt, "/f_renamed.txt");
 
 	int fd = open(existing, O_WRONLY);
-	printf("erofs op=open_wronly rc=%d errno=%d\n", fd, fd < 0 ? errno : 0);
+	printf("erofs op=open_for_write rc=%d errno=%d\n", fd,
+	       fd < 0 ? errno : 0);
 	failed += !(fd < 0 && errno == EROFS);
 	if (fd >= 0)
 		close(fd);

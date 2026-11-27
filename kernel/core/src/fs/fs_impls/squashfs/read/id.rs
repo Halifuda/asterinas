@@ -65,10 +65,8 @@ impl IdTable {
         image.read_exact_at(super_block.id_table_start(), &mut bytes)?;
 
         let mut index = Vec::with_capacity(index_len / ID_INDEX_ENTRY_SIZE);
-        for entry in bytes.chunks_exact(ID_INDEX_ENTRY_SIZE) {
-            index.push(u64::from_le_bytes(
-                entry.try_into().expect("the entry width is checked"),
-            ));
+        for entry in bytes.as_chunks::<ID_INDEX_ENTRY_SIZE>().0 {
+            index.push(u64::from_le_bytes(*entry));
         }
 
         let mut previous = None;
@@ -79,23 +77,23 @@ impl IdTable {
                     "an id block starts at or after the id index table"
                 );
             }
-            if let Some(previous) = previous {
-                if position <= previous || position - previous > METADATA_BLOCK_SIZE as u64 + 2 {
-                    return_errno_with_message!(
-                        Errno::EINVAL,
-                        "the id block positions are out of order"
-                    );
-                }
+            if let Some(previous) = previous
+                && (position <= previous || position - previous > METADATA_BLOCK_SIZE as u64 + 2)
+            {
+                return_errno_with_message!(
+                    Errno::EINVAL,
+                    "the id block positions are out of order"
+                );
             }
             previous = Some(position);
         }
-        if let Some(&last) = index.last() {
-            if super_block.id_table_start() - last > METADATA_BLOCK_SIZE as u64 + 2 {
-                return_errno_with_message!(
-                    Errno::EINVAL,
-                    "the last id block is too far from the id index table"
-                );
-            }
+        if let Some(&last) = index.last()
+            && super_block.id_table_start() - last > METADATA_BLOCK_SIZE as u64 + 2
+        {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "the last id block is too far from the id index table"
+            );
         }
 
         Ok(Self { index, count })
