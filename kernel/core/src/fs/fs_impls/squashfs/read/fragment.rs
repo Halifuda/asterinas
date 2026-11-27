@@ -17,7 +17,6 @@
 //! size rather than its stored length, because a fragment block decodes to at most
 //! one block and may decode to less.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::vec::Vec;
@@ -57,12 +56,72 @@ impl FragmentTable {
     ///
     /// An image that states no fragments yields an empty table and reads nothing.
     pub(in squashfs) fn load(image: &Image) -> Result<Self> {
-        todo!()
+        let super_block = image.super_block();
+        let count = super_block.fragments();
+        if count == 0 {
+            return Ok(Self {
+                index: Vec::new(),
+                count: 0,
+            });
+        }
+
+        // The index holds one 8-byte position per metadata block of fragment entries.
+        let fragment_entry_bytes = u64::from(count) * FragmentEntry::SIZE as u64;
+        let index_entries = fragment_entry_bytes.div_ceil(METADATA_BLOCK_SIZE as u64);
+        let index_len = index_entries * FRAGMENT_INDEX_ENTRY_SIZE as u64;
+
+        // A missing lookup or xattr table states `NO_TABLE_START`, past every position.
+        let next_table = super_block
+            .stored_bytes()
+            .min(super_block.lookup_table_start())
+            .min(super_block.id_table_start())
+            .min(super_block.xattr_id_table_start());
+
+        let fragment_table_start = super_block.fragment_table_start();
+        let index_end = fragment_table_start.checked_add(index_len).ok_or_else(|| {
+            Error::with_message(
+                Errno::EINVAL,
+                "the fragment index table end overflows the image",
+            )
+        })?;
+        if index_end > next_table {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "the fragment index table does not fit before the next table"
+            );
+        }
+
+        let index_len = usize::try_from(index_len).map_err(|_| {
+            Error::with_message(
+                Errno::EINVAL,
+                "the fragment index table does not fit in memory",
+            )
+        })?;
+        let mut bytes = vec![0u8; index_len];
+        image.read_exact_at(fragment_table_start, &mut bytes)?;
+
+        let mut index = Vec::with_capacity(index_len / FRAGMENT_INDEX_ENTRY_SIZE);
+        for entry_bytes in bytes.as_chunks::<FRAGMENT_INDEX_ENTRY_SIZE>().0 {
+            let entry = FragmentIndexEntry::decode(entry_bytes)
+                .expect("a fragment index entry is eight bytes");
+            index.push(entry.block_position());
+        }
+
+        if let Some(&first) = index.first()
+            && first >= fragment_table_start
+        {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "the first fragment block starts at or after the fragment index table"
+            );
+        }
+
+        Ok(Self { index, count })
     }
 
     /// Return the number of fragment entries the image states.
     pub(in squashfs) fn count(&self) -> u32 {
-        todo!()
+        self.count
     }
 
     /// Find the fragment block that one fragment index names.
@@ -76,7 +135,39 @@ impl FragmentTable {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<FragmentBlock> {
-        todo!()
+        if fragment_index >= self.count {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the fragment index is past the fragment table's count"
+            );
+        }
+
+        let entry_index = fragment_index as usize;
+        let block_index = entry_index / FRAGMENT_ENTRIES_PER_BLOCK;
+        let in_block_offset = (entry_index % FRAGMENT_ENTRIES_PER_BLOCK) * FragmentEntry::SIZE;
+        let block_position = *self
+            .index
+            .get(block_index)
+            .expect("every fragment index below the count names a loaded block");
+
+        let block = cache.fetch(image, block_position, decompressor)?;
+        let entry_bytes = block
+            .decoded_bytes()
+            .get(in_block_offset..in_block_offset + FragmentEntry::SIZE)
+            .ok_or_else(|| {
+                Error::with_message(
+                    Errno::EIO,
+                    "the fragment entry lies past its metadata block",
+                )
+            })?;
+        let entry = FragmentEntry::decode(entry_bytes)
+            .ok_or_else(|| Error::with_message(Errno::EIO, "the fragment entry is invalid"))?;
+
+        Ok(FragmentBlock {
+            block_position: entry.block_start(),
+            stored_len: entry.stored_len(),
+            is_uncompressed: entry.is_uncompressed(),
+        })
     }
 }
 
@@ -107,6 +198,12 @@ impl FragmentBlock {
         image: &Image,
         decompressor: &Decompressor,
     ) -> Result<BlockHold<'c>> {
-        todo!()
+        cache.fetch_fragment(
+            image,
+            decompressor,
+            self.block_position,
+            self.stored_len,
+            self.is_uncompressed,
+        )
     }
 }

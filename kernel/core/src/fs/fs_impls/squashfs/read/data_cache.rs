@@ -348,7 +348,15 @@ impl DataCache {
                     }
                     stored
                 }
-                ExpectedLength::AtMost => todo!(),
+                ExpectedLength::AtMost => {
+                    if stored.len() > key.expected_len() {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the uncompressed block is longer than its expected length"
+                        );
+                    }
+                    stored
+                }
             }
         } else {
             let mut decoded = vec![0u8; key.expected_len()];
@@ -363,7 +371,18 @@ impl DataCache {
                     }
                     decoded
                 }
-                ExpectedLength::AtMost => todo!(),
+                ExpectedLength::AtMost => {
+                    if decoded_len > key.expected_len() {
+                        return_errno_with_message!(
+                            Errno::EIO,
+                            "the decompressed block is longer than its expected length"
+                        );
+                    }
+                    // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
+                    // padding, which a fragment reader would otherwise take for block bytes.
+                    decoded.truncate(decoded_len);
+                    decoded
+                }
             }
         };
 

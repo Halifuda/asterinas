@@ -62,6 +62,10 @@ impl FragmentEntry {
                 .expect("the size word width is checked"),
         );
         let size = SizeWord::decode(word)?;
+        // Zero stored bytes names no fragment block: a fragment entry has no sparse form.
+        if size.stored_len() == 0 {
+            return None;
+        }
         Some(Self {
             block_start,
             stored_len: size.stored_len(),
@@ -112,13 +116,17 @@ impl FragmentIndexEntry {
     pub(in squashfs) const SIZE: usize = 8;
 
     /// Read one fragment index entry from its eight image bytes.
-    #[expect(unused_variables, reason = "the body is still `todo!()`")]
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        let block_position =
+            u64::from_le_bytes(bytes.try_into().expect("the index entry width is checked"));
+        Some(Self { block_position })
     }
 
     /// Return the metadata block's absolute image position.
     pub(in squashfs) fn block_position(&self) -> ImageOffset {
-        todo!()
+        self.block_position
     }
 }

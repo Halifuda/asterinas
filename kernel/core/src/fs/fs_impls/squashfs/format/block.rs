@@ -75,7 +75,7 @@ impl MetadataBlockHeader {
 /// the low 24 bits are the stored byte count, bit 24 marks the bytes uncompressed,
 /// and the seven bits above it are reserved.
 #[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct SizeWord {
+pub(super) struct SizeWord {
     /// Hold the stored byte count.
     stored_len: usize,
     /// Say whether the bytes are stored uncompressed.
@@ -91,7 +91,7 @@ impl SizeWord {
     const UNCOMPRESSED_BIT: u32 = 1 << Self::STORED_LEN_BITS;
 
     /// Read one size word, rejecting the reserved bits above the flag.
-    pub(in squashfs) fn decode(word: u32) -> Option<Self> {
+    pub(super) fn decode(word: u32) -> Option<Self> {
         if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
             return None;
         }
@@ -102,12 +102,12 @@ impl SizeWord {
     }
 
     /// Return the stored byte count.
-    pub(in squashfs) fn stored_len(&self) -> usize {
+    pub(super) fn stored_len(&self) -> usize {
         self.stored_len
     }
 
     /// Return whether the bytes are stored uncompressed.
-    pub(in squashfs) fn is_uncompressed(&self) -> bool {
+    pub(super) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
     }
 }
