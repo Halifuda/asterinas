@@ -5,7 +5,9 @@
 //! Squashfs frames both metadata blocks and file data blocks the same way:
 //! a length word whose top meaningful bit says whether the payload is stored compressed.
 //! Metadata blocks use a 16-bit word and a fixed decompressed size;
-//! a file's block list uses a 32-bit word and a size the reader derives per block.
+//! a file's block list and a fragment entry use the same 32-bit word and a size
+//! the reader derives per block.
+//! Both decode that word through [`SizeWord`].
 //! This module decodes those words and nothing else:
 //! the payload belongs to the layer that fetches it.
 //!
@@ -67,6 +69,49 @@ impl MetadataBlockHeader {
     }
 }
 
+/// Hold the stored length and the compression flag of a 24/bit24 size word.
+///
+/// A block list entry and a fragment entry state their block the same way:
+/// the low 24 bits are the stored byte count, bit 24 marks the bytes uncompressed,
+/// and the seven bits above it are reserved.
+#[derive(Clone, Copy, Debug)]
+pub(in squashfs) struct SizeWord {
+    /// Hold the stored byte count.
+    stored_len: usize,
+    /// Say whether the bytes are stored uncompressed.
+    is_uncompressed: bool,
+}
+
+impl SizeWord {
+    /// Count the stored length in the low 24 bits of the word.
+    const STORED_LEN_BITS: u32 = 24;
+    /// Select those 24 bits.
+    const STORED_LEN_MASK: u32 = (1 << Self::STORED_LEN_BITS) - 1;
+    /// Read the uncompressed flag from the bit just above the length.
+    const UNCOMPRESSED_BIT: u32 = 1 << Self::STORED_LEN_BITS;
+
+    /// Read one size word, rejecting the reserved bits above the flag.
+    pub(in squashfs) fn decode(word: u32) -> Option<Self> {
+        if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
+            return None;
+        }
+        Some(Self {
+            stored_len: (word & Self::STORED_LEN_MASK) as usize,
+            is_uncompressed: word & Self::UNCOMPRESSED_BIT != 0,
+        })
+    }
+
+    /// Return the stored byte count.
+    pub(in squashfs) fn stored_len(&self) -> usize {
+        self.stored_len
+    }
+
+    /// Return whether the bytes are stored uncompressed.
+    pub(in squashfs) fn is_uncompressed(&self) -> bool {
+        self.is_uncompressed
+    }
+}
+
 /// Produced by: BlockListEntry::decode. Users: BlockListCursor::next_block,
 /// MetaIndexClaim::fill.
 #[derive(Clone, Copy, Debug)]
@@ -81,28 +126,16 @@ impl BlockListEntry {
     /// Users: MetaIndexClaim::fill.
     pub(in squashfs) const SIZE: usize = 4;
 
-    /// Users: BlockListEntry::decode.
-    const STORED_LEN_BITS: u32 = 24;
-
-    /// Users: BlockListEntry::decode.
-    const UNCOMPRESSED_BIT: u32 = 1 << Self::STORED_LEN_BITS;
-
-    /// Select the low 24 bits that hold the stored length.
-    const STORED_LEN_MASK: u32 = (1 << Self::STORED_LEN_BITS) - 1;
-
     /// Caller: BlockListCursor::next_block, MetaIndexClaim::fill. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
             return None;
         }
         let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        // The seven bits above the flag are reserved and must read as zero.
-        if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
-            return None;
-        }
+        let size = SizeWord::decode(word)?;
         Some(Self {
-            stored_len: (word & Self::STORED_LEN_MASK) as usize,
-            is_uncompressed: word & Self::UNCOMPRESSED_BIT != 0,
+            stored_len: size.stored_len(),
+            is_uncompressed: size.is_uncompressed(),
         })
     }
 
