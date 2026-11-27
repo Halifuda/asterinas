@@ -26,12 +26,11 @@
 //! A sparse block has no stored bytes, so it never reaches the cache and its pages
 //! are zeroed instead.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    super::format::{inode::RegInode, superblock::ImageOffset},
-    data_cache::{BlockHold, DataCache},
+    super::format::{block::BlockListEntry, inode::RegInode, superblock::ImageOffset},
+    data_cache::{BlockHold, BlockKey, DataCache},
     decompress::Decompressor,
     image::Image,
     meta_index::{BlockListStart, MetaIndexPosition},
@@ -51,22 +50,22 @@ pub(in squashfs) struct StoredBlock {
 impl StoredBlock {
     /// Caller: StoredBlock::load. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        todo!()
+        self.data_block_start
     }
 
     /// Caller: StoredBlock::load. Callee: none.
     pub(in squashfs) fn stored_len(&self) -> usize {
-        todo!()
+        self.stored_len
     }
 
     /// Caller: StoredBlock::load. Callee: none.
     pub(in squashfs) fn expected_len(&self) -> usize {
-        todo!()
+        self.expected_len
     }
 
     /// Caller: StoredBlock::load. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
-        todo!()
+        self.is_uncompressed
     }
 
     /// Caller: inode::read_page_async. Callee: DataCache::fetch.
@@ -76,7 +75,14 @@ impl StoredBlock {
         image: &Image,
         decompressor: &Decompressor,
     ) -> Result<BlockHold<'c>> {
-        todo!()
+        let key = BlockKey::new(self.data_block_start(), self.expected_len());
+        cache.fetch(
+            image,
+            decompressor,
+            key,
+            self.stored_len(),
+            self.is_uncompressed(),
+        )
     }
 }
 
@@ -100,13 +106,74 @@ impl<'a> BlockListCursor<'a> {
         inode: &RegInode,
         start: Option<MetaIndexPosition>,
     ) -> Self {
-        todo!()
+        let block_size = image.super_block().block_size();
+        let block_count = inode.data_block_count(block_size);
+        let (blocks_left, block_list_position, data_block_position) = match start {
+            Some(position) => {
+                debug_assert!(position.data_block_index() <= block_count);
+                (
+                    block_count - position.data_block_index(),
+                    position.block_list_position(),
+                    position.data_block_start(),
+                )
+            }
+            None => (
+                block_count,
+                block_list.block_list_position(),
+                block_list.data_block_start(),
+            ),
+        };
+
+        Self {
+            reader: MetadataReader::new(image, cache, decompressor, block_list_position),
+            data_block_position,
+            blocks_left,
+            block_size,
+            last_expected_len: inode.last_block_expected_len(block_size),
+        }
     }
 
     /// Caller: inode::read_page_async. Callee: BlockListEntry::decode.
     pub(in squashfs) fn next_block(&mut self) -> Result<Option<StoredBlock>> {
         // Advance `data_block_position` by the stored length; the last entry uses
         // the record's derived length, every earlier one the block size.
-        todo!()
+        if self.blocks_left == 0 {
+            return Ok(None);
+        }
+
+        let mut bytes = vec![0u8; BlockListEntry::SIZE];
+        self.reader.read_exact(&mut bytes)?;
+        let entry = BlockListEntry::decode(&bytes)
+            .ok_or_else(|| Error::with_message(Errno::EIO, "the block list entry is invalid"))?;
+
+        let expected_len = if self.blocks_left == 1 {
+            self.last_expected_len
+        } else {
+            self.block_size
+        };
+        let stored_len = entry.stored_len();
+        if stored_len > self.block_size {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the block list entry states more bytes than a block holds"
+            );
+        }
+
+        let data_block_start = self.data_block_position;
+        // A zero-length entry states no image bytes, so the next block keeps this position.
+        self.data_block_position = self
+            .data_block_position
+            .checked_add(stored_len as u64)
+            .ok_or_else(|| {
+                Error::with_message(Errno::EIO, "the data block position overflows the image")
+            })?;
+        self.blocks_left -= 1;
+
+        Ok(Some(StoredBlock {
+            data_block_start,
+            stored_len,
+            expected_len,
+            is_uncompressed: entry.is_uncompressed(),
+        }))
     }
 }

@@ -44,7 +44,6 @@
 //! return is the only place a pin count goes down, and it is what makes an entry
 //! reclaimable again.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use alloc::{
@@ -72,17 +71,20 @@ impl BlockKey {
     /// Caller: StoredBlock::load. Callee: none.
     pub(in squashfs) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
         debug_assert!(expected_len > 0, "every block states a length of its own");
-        todo!()
+        Self {
+            block_position,
+            expected_len,
+        }
     }
 
     /// Caller: DataCache::fetch. Callee: none.
     pub(in squashfs) fn block_position(&self) -> ImageOffset {
-        todo!()
+        self.block_position
     }
 
     /// Caller: DataCache::fetch. Callee: none.
     pub(in squashfs) fn expected_len(&self) -> usize {
-        todo!()
+        self.expected_len
     }
 }
 
@@ -95,12 +97,12 @@ struct CachedBlock {
 impl CachedBlock {
     /// Caller: DataCache::fetch. Callee: none.
     fn key(&self) -> BlockKey {
-        todo!()
+        self.key
     }
 
     /// Caller: BlockHold::decoded_bytes. Callee: none.
     fn decoded_bytes(&self) -> &[u8] {
-        todo!()
+        &self.decoded_bytes
     }
 }
 
@@ -113,13 +115,13 @@ pub(in squashfs) struct BlockHold<'a> {
 impl BlockHold<'_> {
     /// Caller: inode::read_page_async. Callee: CachedBlock::decoded_bytes.
     pub(in squashfs) fn decoded_bytes(&self) -> &[u8] {
-        todo!()
+        self.block.decoded_bytes()
     }
 }
 
 impl Drop for BlockHold<'_> {
     fn drop(&mut self) {
-        todo!()
+        self.cache.release(self.block.key());
     }
 }
 
@@ -159,14 +161,33 @@ struct FillGuard<'a> {
 
 impl Drop for FillGuard<'_> {
     fn drop(&mut self) {
-        todo!()
+        if self.published {
+            return;
+        }
+
+        let removed = {
+            let mut inner = self.cache.inner.lock();
+            let removed = inner.entries.remove(&self.key);
+            inner.ring.retain(|key| *key != self.key);
+            removed
+        };
+        // Wake after the entry is gone, so a woken caller takes the fill slot afresh.
+        if let Some(CacheEntry::Filling(wait_queue)) = removed {
+            wait_queue.wake_all();
+        }
     }
 }
 
 impl DataCache {
     /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new(block_size: usize) -> Self {
-        todo!()
+        Self {
+            block_size,
+            inner: Mutex::new(CacheInner {
+                entries: BTreeMap::new(),
+                ring: VecDeque::new(),
+            }),
+        }
     }
 
     /// Caller: StoredBlock::load. Callee: Image::read_exact_at, BlockKey::block_position,
@@ -184,16 +205,140 @@ impl DataCache {
             key.expected_len() <= self.block_size,
             "no block decodes to more than the mount's block size"
         );
+        if stored_len > self.block_size {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the stored block holds more bytes than the mount's block size"
+            );
+        }
+
+        let wait_queue = loop {
+            let mut inner = self.inner.lock();
+            if let Some(CacheEntry::Ready {
+                block,
+                pins,
+                referenced,
+            }) = inner.entries.get_mut(&key)
+            {
+                *pins += 1;
+                *referenced = true;
+                return Ok(BlockHold {
+                    cache: self,
+                    block: Arc::clone(block),
+                });
+            }
+
+            let filling_queue = match inner.entries.get(&key) {
+                Some(CacheEntry::Filling(wait_queue)) => Some(Arc::clone(wait_queue)),
+                _ => None,
+            };
+            if let Some(wait_queue) = filling_queue {
+                drop(inner);
+                // Recheck under the lock after each wake: a fill that publishes in between is not missed.
+                wait_queue.wait_until(|| {
+                    let inner = self.inner.lock();
+                    (!matches!(inner.entries.get(&key), Some(CacheEntry::Filling(_)))).then_some(())
+                });
+                continue;
+            }
+
+            let wait_queue = Arc::new(WaitQueue::new());
+            inner
+                .entries
+                .insert(key, CacheEntry::Filling(Arc::clone(&wait_queue)));
+            inner.ring.push_back(key);
+            break wait_queue;
+        };
+
+        // This call now owns the key's fill; a failure below must remove the entry and wake waiters.
+        let mut guard = FillGuard {
+            cache: self,
+            key,
+            published: false,
+        };
+
         // Read into a storage buffer, then decode into an output buffer of the key's
         // expected length; the two must not overlap, so they are separate buffers.
+        let mut stored = vec![0u8; stored_len];
+        image.read_exact_at(key.block_position(), &mut stored)?;
 
-        // A hit marks the entry referenced; a publication then reclaims by clearing
-        // the marks it walks past and taking the first entry neither marked nor pinned.
-        todo!()
+        let decoded_bytes = if is_uncompressed {
+            if stored.len() != key.expected_len() {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the uncompressed block's length differs from its expected length"
+                );
+            }
+            stored
+        } else {
+            let mut decoded = vec![0u8; key.expected_len()];
+            let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
+            if decoded_len != key.expected_len() {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the decompressed block's length differs from its expected length"
+                );
+            }
+            decoded
+        };
+
+        let block = Arc::new(CachedBlock { key, decoded_bytes });
+        {
+            let mut inner = self.inner.lock();
+            inner.entries.insert(
+                key,
+                CacheEntry::Ready {
+                    block: Arc::clone(&block),
+                    pins: 1,
+                    referenced: true,
+                },
+            );
+
+            // A hit marks the entry referenced; a publication then reclaims by clearing
+            // the marks it walks past and taking the first entry neither marked nor pinned.
+            if inner.ring.len() > CACHED_BLOCK_LIMIT {
+                // Walk each key at most once so pinned entries cannot keep the walk turning.
+                let walk = inner.ring.len();
+                for _ in 0..walk {
+                    let Some(candidate) = inner.ring.pop_front() else {
+                        break;
+                    };
+                    let evict = match inner.entries.get_mut(&candidate) {
+                        Some(CacheEntry::Ready {
+                            pins, referenced, ..
+                        }) if *pins == 0 => {
+                            if *referenced {
+                                *referenced = false;
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        Some(_) => false,
+                        None => continue,
+                    };
+                    if evict {
+                        inner.entries.remove(&candidate);
+                        break;
+                    }
+                    inner.ring.push_back(candidate);
+                }
+            }
+            guard.published = true;
+        }
+        // Wake after releasing the lock, so a woken caller rechecks and sees the ready entry.
+        wait_queue.wake_all();
+
+        Ok(BlockHold { cache: self, block })
     }
 
     /// Caller: BlockHold::drop. Callee: none.
     fn release(&self, key: BlockKey) {
-        todo!()
+        let mut inner = self.inner.lock();
+        // A pinned entry is never reclaimed, so the key is still ready here.
+        if let Some(CacheEntry::Ready { pins, .. }) = inner.entries.get_mut(&key) {
+            debug_assert!(*pins > 0, "a hold goes back at most once");
+            *pins -= 1;
+        }
     }
 }
