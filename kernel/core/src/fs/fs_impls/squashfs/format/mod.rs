@@ -61,6 +61,7 @@
 //! |---|---|
 //! | `block` | The length-and-compression word in front of every stored block |
 //! | `dir` | Directory headers and directory entries |
+//! | `fragment` | The fragment entry and the index entry that names its metadata block |
 //! | `inode` | The inode reference, the record header, and the inode record bodies |
 //! | `superblock` | The 96-byte superblock and the geometry it states |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
@@ -69,6 +70,7 @@
 
 pub(in squashfs) mod block;
 pub(in squashfs) mod dir;
+pub(in squashfs) mod fragment;
 pub(in squashfs) mod inode;
 pub(in squashfs) mod superblock;
 pub(in squashfs) mod xattr;

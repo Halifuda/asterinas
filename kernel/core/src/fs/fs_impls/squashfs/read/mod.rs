@@ -45,7 +45,7 @@
 //!            |                                      +- otherwise Decompressor::decompress
 //!            v
 //!        length == expected -> publish Ready, wake waiters
-//!          ... side: a short decode (a fragment tail) is left to a later increment
+//!          ... side: a short decode belongs to DataCache::fetch_fragment, not this call
 //!   |
 //!   +- failure -> FillGuard removes the entry and wakes waiters -> EIO (nothing published)
 //!   |
@@ -59,7 +59,8 @@
 //! return
 //!   ... side: readahead (page cache batch entry) has no caller today
 //!   ... side: decompressing straight into the page is not done
-//!   ... side: a page wholly inside a fragment tail returns EIO in this build
+//!   ... side: a fragment tail page goes FragmentTable::lookup, FragmentBlock::load,
+//!              then DataCache::fetch_fragment
 //!   ... side: a fragment file's full data blocks still read normally
 //! ```
 //!
@@ -95,6 +96,7 @@
 //! | `data_cache` | The bounded cache of decompressed data and fragment blocks |
 //! | `decompress` | The mount's handle on decompression |
 //! | `dir` | Walking a directory's content into entries |
+//! | `fragment` | The fragment table and the fragment blocks it names |
 //! | `id` | The id table that names owners and groups |
 //! | `image` | [`Image`](image::Image), the opened image and the bound every read obeys |
 //! | `inode_record` | Reading an inode record out of the metadata stream |
@@ -108,12 +110,18 @@
 //! and `metadata` is built on `metadata_cache`, `decompress`, and the opened image in `image`,
 //! and `block_list` is built on `metadata`, `data_cache`, and the resolved points of
 //! `meta_index`.
+//! `inode_record` is also built on `fragment`, `image`, `metadata_cache`, and `decompress`,
+//! because a record is checked against the mount's fragment table before it is used.
+//! `fragment` is built on `metadata_cache`, `decompress`, `data_cache`, and the opened
+//! image in `image`.
 //! `xattr_id` is built on `metadata`, `metadata_cache`, the xattr records in `format`,
 //! and the opened image in `image`.
 //! Both caches are built on `decompress` and the opened image in `image`,
 //! and `meta_index` is built on `metadata`, the block list entries in `format`,
 //! and the opened image in `image`.
-//! Nothing here refers to a VFS type,
+//! The mount owns the fragment table and lends it to every record check;
+//! above this layer, `inode` reads a fragment tail through that table and the data cache,
+//! and nothing here refers to a VFS type,
 //! so the VFS layer above can be replaced without touching this one.
 
 #![short_vis_path::add(squashfs)]
@@ -122,6 +130,7 @@ pub(in squashfs) mod block_list;
 pub(in squashfs) mod data_cache;
 pub(in squashfs) mod decompress;
 pub(in squashfs) mod dir;
+pub(in squashfs) mod fragment;
 pub(in squashfs) mod id;
 pub(in squashfs) mod image;
 pub(in squashfs) mod inode_record;
