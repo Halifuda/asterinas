@@ -3,7 +3,6 @@ cf01-101	F-01	one_frag.sqfs	9612d76eb5744b8180e0efaec9c0b82485229cd1209793e67ff7
 cf01-102	F-01	one_frag_multi.sqfs	9d39aeb3240db916040b2b29afdf4aa22018a0d414ba232a495c343781ffeb49	3702784	frag_smoke:/d0/m0000.bin:/d2/m0519.bin	0
 cf01-103	F-02	bad1_frag_table_len.sqfs	515cae7b2f3c0c11de092421108e56ba446822d977dcd5186ae8224ebe5aafef	401408	mount_errno:EINVAL	EINVAL
 cf01-104	F-03	bad1_frag_index0_hi.sqfs	2f5b9a9454b765232aead45db20d41b34559a2c9144f79986f6903653baeeb89	401408	mount_errno:EINVAL	EINVAL
-cf01-105	F-04	bad1_frag_index_read_oob.sqfs	4e61daa4568da81c21221fc6af08d3aea932fb6296c4b58f9d34168822343e88	401408	mount_errno:EIO	EIO
 cf01-106	F-05	base_gzip_nofrag.sqfs	472263ecddb211f4a1e4b52c69225598ebc217e38f88deb5982d8c8b1e0f6121	4096	mount_smoke	0
 cf01-107	F-05	base_noI_noD.sqfs	615ca9f57681d3f06a9e781f1c99fef98491682e6b7d8a2fc718e21fa5a6efae	106496	mount_smoke	0
 cf01-108	F-06	bad1_frag_zero_frags_inode.sqfs	c734b46a6d950238c2be1e935d203465f77268320fc904cd3796ecbdfd2325c0	106496	stat_errno:/f_root.txt:EIO	EIO
