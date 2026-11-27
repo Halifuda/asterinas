@@ -4,4 +4,8 @@
 
 set -e
 
-./mount_smoke
+if [ -f matrix_cases.tsv ]; then
+	./matrix_batch
+else
+	./mount_smoke
+fi
