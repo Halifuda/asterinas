@@ -71,6 +71,15 @@ impl DirEntry {
     }
 }
 
+/// Hold the reader a walk serves and how it treats a damaged directory stream.
+#[derive(Clone, Copy)]
+pub(in squashfs) enum DirWalkMode {
+    /// Report a damaged stream as `EIO`.
+    Lookup,
+    /// End the listing at a damaged stream without an error.
+    Readdir,
+}
+
 /// Produced by: DirCursor::new. Users: SquashfsInode::lookup_impl, readdir_impl.
 pub(in squashfs) struct DirCursor<'a> {
     reader: MetadataReader<'a>,
@@ -78,6 +87,8 @@ pub(in squashfs) struct DirCursor<'a> {
     consumed: usize,
     /// Resume the walk after entries that end at or before this external offset.
     resume_at: usize,
+    /// Hold how the walk reports a damaged stream.
+    mode: DirWalkMode,
     /// Hold the run whose entries are still being walked, if a run is open.
     run_header: Option<DirHeader>,
     /// Count the entries of the open run that have not been read yet.
@@ -95,6 +106,7 @@ impl<'a> DirCursor<'a> {
         decompressor: &'a Decompressor,
         inode: &DirInode,
         start: usize,
+        mode: DirWalkMode,
     ) -> Result<Self> {
         let position = MetadataRef::from_table_offset(
             inode.directory_table_offset(),
@@ -114,6 +126,7 @@ impl<'a> DirCursor<'a> {
             remaining: content_len,
             consumed: 0,
             resume_at: start,
+            mode,
             run_header: None,
             run_entries_left: 0,
             inodes: image.super_block().inodes(),
@@ -128,6 +141,7 @@ impl<'a> DirCursor<'a> {
         inode: &LDirInode,
         index_position: MetadataRef,
         start: usize,
+        mode: DirWalkMode,
     ) -> Result<Self> {
         let directory_table_start = image.super_block().directory_table_start();
         let directory_position = MetadataRef::from_table_offset(
@@ -150,7 +164,6 @@ impl<'a> DirCursor<'a> {
             let target = start - 3;
             let mut reader = MetadataReader::new(image, cache, decompressor, index_position);
             let mut selected: Option<(usize, u32)> = None;
-            let mut previous: Option<usize> = None;
             for _ in 0..usize::from(inode.index_count()) {
                 let mut header_bytes = vec![0u8; DirIndexEntryHeader::SIZE];
                 if reader.read_exact(&mut header_bytes).is_err() {
@@ -163,7 +176,7 @@ impl<'a> DirCursor<'a> {
                     break;
                 }
                 let index = header.index() as usize;
-                if previous.is_some_and(|last| index <= last) || index > target {
+                if index > target {
                     break;
                 }
                 let mut name_bytes = vec![0u8; name_len];
@@ -171,7 +184,6 @@ impl<'a> DirCursor<'a> {
                     break;
                 }
                 selected = Some((index, header.start_block()));
-                previous = Some(index);
             }
 
             if let Some((index, start_block)) = selected {
@@ -204,10 +216,20 @@ impl<'a> DirCursor<'a> {
             remaining,
             consumed,
             resume_at: start,
+            mode,
             run_header: None,
             run_entries_left: 0,
             inodes: image.super_block().inodes(),
         })
+    }
+
+    /// Returns the walk's answer for a damaged stream: `Ok(None)` for readdir,
+    /// `error` for lookup.
+    fn on_damage(&self, error: Error) -> Result<Option<DirEntry>> {
+        match self.mode {
+            DirWalkMode::Lookup => Err(error),
+            DirWalkMode::Readdir => Ok(None),
+        }
     }
 
     /// Caller: SquashfsInode::readdir_impl. Callee: MetadataReader::position.
@@ -215,8 +237,9 @@ impl<'a> DirCursor<'a> {
         self.consumed + 3
     }
 
-    /// Caller: lookup_impl, readdir_impl. Callee: DirHeader::decode, DirEntryHeader::decode,
-    /// InodeRef::from_parts, MetadataReader::read_exact, InodeKind::from_dir_entry_type.
+    /// Caller: lookup_impl, readdir_impl. Callee: on_damage, DirHeader::decode,
+    /// DirEntryHeader::decode, InodeRef::from_parts, MetadataReader::read_exact,
+    /// InodeKind::from_dir_entry_type.
     pub(in squashfs) fn next_entry(&mut self) -> Result<Option<DirEntry>> {
         loop {
             let header = match self.run_header {
@@ -226,14 +249,16 @@ impl<'a> DirCursor<'a> {
                         return Ok(None);
                     }
                     if self.remaining < DirHeader::SIZE {
-                        return_errno_with_message!(
+                        return self.on_damage(Error::with_message(
                             Errno::EIO,
-                            "the directory content ends inside a run header"
-                        );
+                            "the directory content ends inside a run header",
+                        ));
                     }
 
                     let mut header_bytes = vec![0u8; DirHeader::SIZE];
-                    self.reader.read_exact(&mut header_bytes)?;
+                    if let Err(error) = self.reader.read_exact(&mut header_bytes) {
+                        return self.on_damage(error);
+                    }
                     self.remaining -= DirHeader::SIZE;
                     self.consumed += DirHeader::SIZE;
                     let header = DirHeader::decode(&header_bytes)
@@ -241,10 +266,10 @@ impl<'a> DirCursor<'a> {
 
                     let count = header.entry_count();
                     if count > MAX_ENTRIES_PER_HEADER {
-                        return_errno_with_message!(
+                        return self.on_damage(Error::with_message(
                             Errno::EIO,
-                            "the run header covers more entries than the format allows"
-                        );
+                            "the run header covers more entries than the format allows",
+                        ));
                     }
                     self.run_header = Some(header);
                     self.run_entries_left = count;
@@ -253,14 +278,16 @@ impl<'a> DirCursor<'a> {
             };
 
             if self.remaining < DirEntryHeader::SIZE {
-                return_errno_with_message!(
+                return self.on_damage(Error::with_message(
                     Errno::EIO,
-                    "the directory content ends inside an entry"
-                );
+                    "the directory content ends inside an entry",
+                ));
             }
 
             let mut entry_bytes = vec![0u8; DirEntryHeader::SIZE];
-            self.reader.read_exact(&mut entry_bytes)?;
+            if let Err(error) = self.reader.read_exact(&mut entry_bytes) {
+                return self.on_damage(error);
+            }
             self.remaining -= DirEntryHeader::SIZE;
             self.consumed += DirEntryHeader::SIZE;
             let entry_header =
@@ -268,20 +295,22 @@ impl<'a> DirCursor<'a> {
 
             let name_len = entry_header.name_len();
             if name_len > MAX_NAME_LEN {
-                return_errno_with_message!(
+                return self.on_damage(Error::with_message(
                     Errno::EIO,
-                    "the entry name is longer than the format allows"
-                );
+                    "the entry name is longer than the format allows",
+                ));
             }
             if self.remaining < name_len {
-                return_errno_with_message!(
+                return self.on_damage(Error::with_message(
                     Errno::EIO,
-                    "the directory content ends inside an entry name"
-                );
+                    "the directory content ends inside an entry name",
+                ));
             }
 
             let mut name_bytes = vec![0u8; name_len];
-            self.reader.read_exact(&mut name_bytes)?;
+            if let Err(error) = self.reader.read_exact(&mut name_bytes) {
+                return self.on_damage(error);
+            }
             self.remaining -= name_len;
             self.consumed += name_len;
 
@@ -291,12 +320,16 @@ impl<'a> DirCursor<'a> {
             }
 
             let entry_type = entry_header.entry_type();
-            if entry_type > MAX_ENTRY_TYPE {
-                return_errno_with_message!(
-                    Errno::EIO,
-                    "the entry type is outside the directory table's range"
-                );
-            }
+            let kind = if entry_type > MAX_ENTRY_TYPE {
+                // Only a listing needs the entry's type; a lookup reads the name
+                // and the inode reference alone.
+                match self.mode {
+                    DirWalkMode::Lookup => None,
+                    DirWalkMode::Readdir => return Ok(None),
+                }
+            } else {
+                InodeKind::from_dir_entry_type(entry_type)
+            };
 
             if self.position() <= self.resume_at {
                 continue;
@@ -323,7 +356,7 @@ impl<'a> DirCursor<'a> {
             return Ok(Some(DirEntry {
                 inode_ref,
                 inode_number,
-                kind: InodeKind::from_dir_entry_type(entry_type),
+                kind,
                 name,
             }));
         }

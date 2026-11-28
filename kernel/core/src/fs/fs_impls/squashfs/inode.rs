@@ -74,7 +74,7 @@ use super::{
     fs::Squashfs,
     read::{
         block_list::BlockListCursor,
-        dir::DirCursor,
+        dir::{DirCursor, DirWalkMode},
         inode_record::{DirBody, InodeBody, InodeRecord},
         meta_index::BlockListStart,
         metadata::{MetadataReader, MetadataRef},
@@ -319,9 +319,14 @@ impl SquashfsInode {
         let fs = self.mount();
         let inode_table_start = fs.image().super_block().inode_table_start();
         let mut cursor = match self.dir_record() {
-            DirBody::Basic { inode } => {
-                DirCursor::new(fs.image(), fs.metadata_cache(), fs.decompressor(), inode, 3)?
-            }
+            DirBody::Basic { inode } => DirCursor::new(
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+                inode,
+                3,
+                DirWalkMode::Lookup,
+            )?,
             DirBody::Extended {
                 inode,
                 index_position,
@@ -332,6 +337,7 @@ impl SquashfsInode {
                 inode,
                 index_position,
                 3,
+                DirWalkMode::Lookup,
             )?,
         };
 
@@ -425,6 +431,7 @@ impl SquashfsInode {
                 fs.decompressor(),
                 inode,
                 current,
+                DirWalkMode::Readdir,
             )?,
             DirBody::Extended {
                 inode,
@@ -436,6 +443,7 @@ impl SquashfsInode {
                 inode,
                 index_position,
                 current,
+                DirWalkMode::Readdir,
             )?,
         };
         while let Some(entry) = cursor.next_entry()? {
