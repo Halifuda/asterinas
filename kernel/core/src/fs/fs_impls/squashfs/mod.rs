@@ -28,7 +28,7 @@
 
 #![expect(
     dead_code,
-    reason = "fragment/export and self_weak accessors, meta-index slots, xattr items are unused"
+    reason = "fragment/export and self_weak accessors, xattr items are unused"
 )]
 
 mod format;

@@ -12,7 +12,7 @@
 //! The two bounds that a malformed image can break,
 //! a header covering more than 256 entries and a name longer than 256 bytes,
 //! are reported to the reader rather than rejected here:
-//! both readdir and lookup currently fail with EIO,
+//! a lookup fails with EIO, while a listing ends at the damage without an error,
 //! so the decision needs a caller that knows which of the two it is serving.
 
 #![short_vis_path::add(squashfs)]
