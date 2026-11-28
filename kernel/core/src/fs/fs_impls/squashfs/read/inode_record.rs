@@ -11,7 +11,8 @@
 //! reads the 16-byte header every inode has,
 //! and then reads the body the header's type word selects.
 //! The body's width is what decides where the record's variable-length tail,
-//! the block list of a regular file, begins; nothing separates them on the image.
+//! the block list of a regular file or the index array of an extended directory,
+//! begins; nothing separates them on the image.
 //!
 //! Reading a record is also the first place an inode is checked against the mount:
 //! the id indexes it carries have to fit the id table the mount loaded,
@@ -23,8 +24,8 @@
 
 use super::{
     super::format::{
-        inode::{DirInode, InodeHeader, InodeKind, RegInode},
-        superblock::SuperBlock,
+        inode::{DirInode, InodeHeader, InodeKind, LDirInode, LRegInode, RegInode},
+        superblock::{ImageOffset, SuperBlock},
     },
     decompress::Decompressor,
     fragment::FragmentTable,
@@ -47,11 +48,173 @@ pub(in squashfs) enum InodeBody {
         /// Owner: InodeBody. Users: InodeRecord::file.
         block_list_position: MetadataRef,
     },
+    /// Hold an extended regular file's body and where its block list starts.
+    ExtendedFile {
+        /// Hold the LREG body.
+        lreg_inode: LRegInode,
+        /// Hold the position of the first block list entry.
+        block_list_position: MetadataRef,
+    },
     /// Owner: InodeBody. Users: InodeRecord::body.
     Dir {
         /// Owner: InodeBody. Users: InodeRecord::body.
         dir_inode: DirInode,
     },
+    /// Hold an extended directory's body and where its index array starts.
+    ExtendedDir {
+        /// Hold the LDIR body.
+        ldir_inode: LDirInode,
+        /// Hold the position of the first index entry.
+        index_position: MetadataRef,
+    },
+}
+
+/// Hold a regular file's body and where its block list starts.
+#[derive(Clone, Copy)]
+pub(in squashfs) enum FileBody<'a> {
+    /// Hold a basic regular file's body and block list position.
+    Basic {
+        /// Hold the REG body.
+        inode: &'a RegInode,
+        /// Hold the position of the first block list entry.
+        block_list_position: MetadataRef,
+    },
+    /// Hold an extended regular file's body and block list position.
+    Extended {
+        /// Hold the LREG body.
+        inode: &'a LRegInode,
+        /// Hold the position of the first block list entry.
+        block_list_position: MetadataRef,
+    },
+}
+
+impl FileBody<'_> {
+    /// Returns the file's length in bytes.
+    pub(in squashfs) fn file_size(&self) -> u64 {
+        match self {
+            Self::Basic { inode, .. } => u64::from(inode.file_size()),
+            Self::Extended { inode, .. } => inode.file_size(),
+        }
+    }
+
+    /// Returns the number of blocks the block list holds.
+    pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
+        match self {
+            Self::Basic { inode, .. } => inode.data_block_count(block_size),
+            Self::Extended { inode, .. } => {
+                let file_size = inode.file_size() as usize;
+                if inode.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
+                    file_size.div_ceil(block_size)
+                } else {
+                    file_size / block_size
+                }
+            }
+        }
+    }
+
+    /// Returns the expected decoded length of the last block.
+    pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
+        match self {
+            Self::Basic { inode, .. } => inode.last_block_expected_len(block_size),
+            Self::Extended { inode, .. } => {
+                if inode.fragment_index() != RegInode::NO_FRAGMENT_MARKER {
+                    block_size
+                } else {
+                    let file_size = inode.file_size() as usize;
+                    match file_size % block_size {
+                        0 if file_size != 0 => block_size,
+                        remainder => remainder,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the first data block's absolute image position.
+    pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
+        match self {
+            Self::Basic { inode, .. } => inode.data_block_start(),
+            Self::Extended { inode, .. } => inode.data_block_start(),
+        }
+    }
+
+    /// Returns the position of the first block list entry.
+    pub(in squashfs) fn block_list_position(&self) -> MetadataRef {
+        match self {
+            Self::Basic {
+                block_list_position,
+                ..
+            } => *block_list_position,
+            Self::Extended {
+                block_list_position,
+                ..
+            } => *block_list_position,
+        }
+    }
+
+    /// Returns the fragment index, or the no-fragment marker.
+    pub(in squashfs) fn fragment_index(&self) -> u32 {
+        match self {
+            Self::Basic { inode, .. } => inode.fragment_index(),
+            Self::Extended { inode, .. } => inode.fragment_index(),
+        }
+    }
+
+    /// Returns the tail's byte offset inside the fragment block.
+    pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
+        match self {
+            Self::Basic { inode, .. } => inode.fragment_in_block_offset(),
+            Self::Extended { inode, .. } => inode.fragment_in_block_offset(),
+        }
+    }
+
+    /// Returns the hard link count; a basic file has exactly one.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        match self {
+            Self::Basic { .. } => 1,
+            Self::Extended { inode, .. } => inode.nlink(),
+        }
+    }
+
+    /// Returns the number of 512-byte sectors the file's data occupies.
+    pub(in squashfs) fn nr_sectors_allocated(&self) -> usize {
+        match self {
+            Self::Basic { inode, .. } => (inode.file_size() as usize).div_ceil(512),
+            Self::Extended { inode, .. } => {
+                // The sparse count may exceed the length, so the difference wraps
+                // the way the format states the allocated byte count.
+                let allocated = inode.file_size().wrapping_sub(inode.sparse());
+                allocated.div_ceil(512) as usize
+            }
+        }
+    }
+}
+
+/// Hold a directory's body and, for an extended directory, its index position.
+#[derive(Clone, Copy)]
+pub(in squashfs) enum DirBody<'a> {
+    /// Hold a basic directory's body.
+    Basic {
+        /// Hold the DIR body.
+        inode: &'a DirInode,
+    },
+    /// Hold an extended directory's body and index position.
+    Extended {
+        /// Hold the LDIR body.
+        inode: &'a LDirInode,
+        /// Hold the position of the first index entry.
+        index_position: MetadataRef,
+    },
+}
+
+impl DirBody<'_> {
+    /// Returns the parent directory's inode number.
+    pub(in squashfs) fn parent_inode(&self) -> u32 {
+        match self {
+            Self::Basic { inode } => inode.parent_inode(),
+            Self::Extended { inode, .. } => inode.parent_inode(),
+        }
+    }
 }
 
 /// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
@@ -63,7 +226,8 @@ pub(in squashfs) struct InodeRecord {
 
 impl InodeRecord {
     /// Caller: fs::Squashfs::open, SquashfsInode::lookup_impl. Callee: InodeHeader::decode,
-    /// RegInode::decode, DirInode::decode, InodeKind::from_inode_type.
+    /// RegInode::decode, LRegInode::decode, DirInode::decode, LDirInode::decode,
+    /// InodeKind::from_inode_type.
     pub(in squashfs) fn read(
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
@@ -104,6 +268,30 @@ impl InodeRecord {
                     DirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 InodeBody::Dir { dir_inode }
             }
+            InodeKind::ExtendedFile => {
+                let mut body_bytes = vec![0u8; LRegInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let lreg_inode =
+                    LRegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                // The image states the length unsigned; the high bit states a negative one.
+                if lreg_inode.file_size() > i64::MAX as u64 {
+                    return_errno_with_message!(Errno::EINVAL, "the file size is negative");
+                }
+                InodeBody::ExtendedFile {
+                    lreg_inode,
+                    block_list_position: reader.position(),
+                }
+            }
+            InodeKind::ExtendedDir => {
+                let mut body_bytes = vec![0u8; LDirInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let ldir_inode =
+                    LDirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::ExtendedDir {
+                    ldir_inode,
+                    index_position: reader.position(),
+                }
+            }
             _ => {
                 return_errno_with_message!(
                     Errno::EINVAL,
@@ -128,23 +316,23 @@ impl InodeRecord {
         metadata_cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<()> {
-        let reg_inode = match &self.body {
-            InodeBody::Dir { .. } => return Ok(()),
-            InodeBody::File { reg_inode, .. } => reg_inode,
+        let file = match &self.body {
+            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => return Ok(()),
+            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => self.file(),
         };
-        if reg_inode.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
+        if file.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
             return Ok(());
         }
 
         let block_size = image.super_block().block_size();
-        if (reg_inode.file_size() as usize).is_multiple_of(block_size) {
+        if (file.file_size() as usize).is_multiple_of(block_size) {
             return_errno_with_message!(
                 Errno::EINVAL,
                 "a fragmented file's size is a block-size multiple"
             );
         }
 
-        if reg_inode.fragment_index() >= fragments.count() {
+        if file.fragment_index() >= fragments.count() {
             return_errno_with_message!(
                 Errno::EIO,
                 "the fragment index is past the fragment table's count"
@@ -153,12 +341,7 @@ impl InodeRecord {
 
         // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
         // rather than at the first tail read (F-07/F-08).
-        fragments.lookup(
-            reg_inode.fragment_index(),
-            image,
-            metadata_cache,
-            decompressor,
-        )?;
+        fragments.lookup(file.fragment_index(), image, metadata_cache, decompressor)?;
 
         Ok(())
     }
@@ -175,16 +358,43 @@ impl InodeRecord {
     }
 
     /// Caller: SquashfsInode::read_page_async, size_impl. Callee: none.
-    pub(in squashfs) fn file(&self) -> (&RegInode, MetadataRef) {
+    pub(in squashfs) fn file(&self) -> FileBody<'_> {
         let file = match &self.body {
             InodeBody::File {
                 reg_inode,
                 block_list_position,
-            } => Some((reg_inode, *block_list_position)),
-            InodeBody::Dir { .. } => None,
+            } => Some(FileBody::Basic {
+                inode: reg_inode,
+                block_list_position: *block_list_position,
+            }),
+            InodeBody::ExtendedFile {
+                lreg_inode,
+                block_list_position,
+            } => Some(FileBody::Extended {
+                inode: lreg_inode,
+                block_list_position: *block_list_position,
+            }),
+            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => None,
         };
 
         file.expect("a directory inode has no file body")
+    }
+
+    /// Returns the directory body of a directory inode.
+    pub(in squashfs) fn dir(&self) -> DirBody<'_> {
+        let dir = match &self.body {
+            InodeBody::Dir { dir_inode } => Some(DirBody::Basic { inode: dir_inode }),
+            InodeBody::ExtendedDir {
+                ldir_inode,
+                index_position,
+            } => Some(DirBody::Extended {
+                inode: ldir_inode,
+                index_position: *index_position,
+            }),
+            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => None,
+        };
+
+        dir.expect("a file inode has no directory body")
     }
 
     /// Caller: SquashfsInode::type_impl. Callee: InodeHeader::inode_type.

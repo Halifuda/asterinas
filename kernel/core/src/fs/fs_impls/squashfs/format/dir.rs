@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Directory headers and directory entries.
+//! Directory headers, directory entries, and directory index entries.
 //!
 //! A directory's content is a sequence of runs.
 //! Each run opens with a header that names at most 256 entries,
@@ -115,3 +115,49 @@ impl DirEntryHeader {
 }
 
 const _: () = assert!(size_of::<DirEntryHeader>() == DirEntryHeader::SIZE);
+
+/// Hold the fixed part of one directory index entry.
+///
+/// The twelve bytes state the entry's byte offset in the directory data, the
+/// table-relative position of the metadata block it points at, and the name
+/// length minus one. The name's bytes follow the header with no padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct DirIndexEntryHeader {
+    /// Hold the byte offset in the directory data that this index names.
+    index: u32,
+    /// Hold the table-relative position of the metadata block it points at.
+    start_block: u32,
+    /// Hold the name's length minus one.
+    name_len_minus_one: u32,
+}
+
+impl DirIndexEntryHeader {
+    /// Give the header its twelve bytes.
+    pub(in squashfs) const SIZE: usize = 12;
+
+    /// Decodes the header from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the byte offset in the directory data that this index names.
+    pub(in squashfs) fn index(&self) -> u32 {
+        self.index
+    }
+
+    /// Returns the table-relative position of the metadata block it points at.
+    pub(in squashfs) fn start_block(&self) -> u32 {
+        self.start_block
+    }
+
+    /// Returns the name's length, which the record stores minus one.
+    pub(in squashfs) fn name_len(&self) -> usize {
+        self.name_len_minus_one as usize + 1
+    }
+}
+
+const _: () = assert!(size_of::<DirIndexEntryHeader>() == DirIndexEntryHeader::SIZE);

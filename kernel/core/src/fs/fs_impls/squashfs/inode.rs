@@ -70,15 +70,12 @@ use io_util::batch::IoBatch;
 use ostd::mm::{VmIo, VmIoFill};
 
 use super::{
-    format::{
-        dir::MAX_NAME_LEN,
-        inode::{DirInode, InodeKind, RegInode},
-    },
+    format::{dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
     read::{
         block_list::BlockListCursor,
         dir::DirCursor,
-        inode_record::{InodeBody, InodeRecord},
+        inode_record::{DirBody, InodeBody, InodeRecord},
         meta_index::BlockListStart,
         metadata::{MetadataReader, MetadataRef},
     },
@@ -120,6 +117,13 @@ impl SquashfsInode {
                     self_weak.clone() as _,
                 )?))
             }
+            InodeBody::ExtendedFile { lreg_inode, .. } if lreg_inode.file_size() > 0 => {
+                let size = lreg_inode.file_size() as usize;
+                Some(RwMutex::new(PageCache::new_with_backend(
+                    size,
+                    self_weak.clone() as _,
+                )?))
+            }
             _ => None,
         };
 
@@ -137,12 +141,8 @@ impl SquashfsInode {
     }
 
     /// Return the directory body of a directory inode.
-    fn dir_inode(&self) -> &DirInode {
-        let dir_inode = match self.record().body() {
-            InodeBody::Dir { dir_inode } => Some(dir_inode),
-            InodeBody::File { .. } => None,
-        };
-        dir_inode.expect("a directory inode has a directory body")
+    fn dir_record(&self) -> DirBody<'_> {
+        self.record().dir()
     }
 
     /// Caller: SquashfsInode::fs_impl, owner_impl, group_impl, metadata_impl.
@@ -156,8 +156,13 @@ impl SquashfsInode {
     /// Caller: Inode::size via impl_for_vfs. Callee: InodeRecord::file.
     pub(in squashfs) fn size_impl(&self) -> usize {
         match self.record().body() {
-            InodeBody::File { reg_inode, .. } => reg_inode.file_size() as usize,
+            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
+                self.record().file().file_size() as usize
+            }
             InodeBody::Dir { dir_inode } => usize::from(dir_inode.stored_size_plus_dot_entries()),
+            InodeBody::ExtendedDir { ldir_inode, .. } => {
+                ldir_inode.stored_size_plus_dot_entries() as usize
+            }
         }
     }
 
@@ -171,8 +176,12 @@ impl SquashfsInode {
         let fs = self.mount();
         let size = self.size_impl();
         let (nr_hard_links, nr_sectors_allocated) = match self.record().body() {
-            InodeBody::File { .. } => (1, size.div_ceil(512)),
+            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
+                let file = self.record().file();
+                (file.nlink() as usize, file.nr_sectors_allocated())
+            }
             InodeBody::Dir { dir_inode } => (dir_inode.nlink() as usize, 0),
+            InodeBody::ExtendedDir { ldir_inode, .. } => (ldir_inode.nlink() as usize, 0),
         };
 
         Ok(Metadata {
@@ -309,13 +318,22 @@ impl SquashfsInode {
 
         let fs = self.mount();
         let inode_table_start = fs.image().super_block().inode_table_start();
-        let mut cursor = DirCursor::new(
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
-            self.dir_inode(),
-            3,
-        )?;
+        let mut cursor = match self.dir_record() {
+            DirBody::Basic { inode } => {
+                DirCursor::new(fs.image(), fs.metadata_cache(), fs.decompressor(), inode, 3)?
+            }
+            DirBody::Extended {
+                inode,
+                index_position,
+            } => DirCursor::new_indexed(
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+                inode,
+                index_position,
+                3,
+            )?,
+        };
 
         while let Some(entry) = cursor.next_entry()? {
             if entry.name() != name {
@@ -377,7 +395,7 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
-        let dir_inode = self.dir_inode();
+        let dir = self.dir_record();
         let mut current = offset;
 
         // The synthesized `.` and `..` occupy external offsets 1 and 3.
@@ -392,7 +410,7 @@ impl SquashfsInode {
         }
         if offset < 3 {
             if visitor
-                .visit("..", u64::from(dir_inode.parent_inode()), InodeType::Dir, 3)
+                .visit("..", u64::from(dir.parent_inode()), InodeType::Dir, 3)
                 .is_err()
             {
                 return Ok(current - offset);
@@ -400,13 +418,26 @@ impl SquashfsInode {
             current = 3;
         }
 
-        let mut cursor = DirCursor::new(
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
-            dir_inode,
-            current,
-        )?;
+        let mut cursor = match dir {
+            DirBody::Basic { inode } => DirCursor::new(
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+                inode,
+                current,
+            )?,
+            DirBody::Extended {
+                inode,
+                index_position,
+            } => DirCursor::new_indexed(
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+                inode,
+                index_position,
+                current,
+            )?,
+        };
         while let Some(entry) = cursor.next_entry()? {
             let next = cursor.position();
             let kind = entry
@@ -483,7 +514,7 @@ impl SquashfsInode {
     /// Read a page that lies in the file's fragment tail.
     ///
     /// The page's bytes begin at `page_offset_in_block` within the tail, and the tail
-    /// begins at the inode's `fragment_in_block_offset` in the decoded fragment block,
+    /// begins at `fragment_in_block_offset` in the decoded fragment block,
     /// so the block slice the page needs starts at the sum of the two.
     /// The block comes from the mount's fragment table and is fetched through
     /// `DataCache::fetch_fragment`, which accepts a decoded length below the block size.
@@ -492,14 +523,15 @@ impl SquashfsInode {
     /// page is zeroed, and only then is the page marked up to date.
     fn read_fragment_tail(
         &self,
-        file: &RegInode,
+        fragment_index: u32,
+        fragment_in_block_offset: u32,
         page_offset_in_block: usize,
         page_len: usize,
         locked_page: LockedCachePage,
     ) -> Result<()> {
         let fs = self.mount();
         let fragment_block = fs.fragments().lookup(
-            file.fragment_index(),
+            fragment_index,
             fs.image(),
             fs.metadata_cache(),
             fs.decompressor(),
@@ -507,7 +539,7 @@ impl SquashfsInode {
         let hold = fragment_block.load(fs.data_cache(), fs.image(), fs.decompressor())?;
         let decoded = hold.decoded_bytes();
 
-        let start = file.fragment_in_block_offset() as usize + page_offset_in_block;
+        let start = fragment_in_block_offset as usize + page_offset_in_block;
         if start + page_len > decoded.len() {
             return_errno_with_message!(
                 Errno::EIO,
@@ -525,14 +557,14 @@ impl SquashfsInode {
 
 impl PageCacheBackend for SquashfsInode {
     /// Caller: the page cache. Callee: SquashfsInode::record, BlockListCursor::new,
-    /// RegInode::fragment_index, MetaIndex::position, InodeRecord::file, DataBlockDescriptor::load.
+    /// FileBody::fragment_index, MetaIndex::position, InodeRecord::file, DataBlockDescriptor::load.
     fn read_page_async(
         &self,
         idx: usize,
         locked_page: LockedCachePage,
         _io_batch: &mut IoBatch,
     ) -> Result<()> {
-        let (file, block_list_position) = self.record().file();
+        let file = self.record().file();
         // Block = idx * PAGE_SIZE / block_size; the page starts at the remainder.
         let fs = self.mount();
         let block_size = fs.image().super_block().block_size();
@@ -548,11 +580,20 @@ impl PageCacheBackend for SquashfsInode {
 
         let block_count = file.data_block_count(block_size);
         if block >= block_count {
-            return self.read_fragment_tail(file, page_offset_in_block, page_len, locked_page);
+            return self.read_fragment_tail(
+                file.fragment_index(),
+                file.fragment_in_block_offset(),
+                page_offset_in_block,
+                page_len,
+                locked_page,
+            );
         }
 
-        let block_list =
-            BlockListStart::new(block_count, block_list_position, file.data_block_start());
+        let block_list = BlockListStart::new(
+            block_count,
+            file.block_list_position(),
+            file.data_block_start(),
+        );
         let start = fs.meta_index().position(
             self.record().header().inode_number(),
             &block_list,
@@ -566,7 +607,7 @@ impl PageCacheBackend for SquashfsInode {
             fs.metadata_cache(),
             fs.decompressor(),
             &block_list,
-            file,
+            file.last_block_expected_len(block_size),
             start,
         );
 

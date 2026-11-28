@@ -14,7 +14,7 @@
 //!   +- idx >= ceil(size / PAGE_SIZE) -> EINVAL
 //!   |
 //!   v
-//! record().file() -> (&RegInode, block list start)
+//! record().file() -> FileBody (file body, block list start)
 //!   v
 //! block = idx * PAGE_SIZE / block_size ; in_page = idx * PAGE_SIZE % block_size
 //!   |  (mount guarantees PAGE_SIZE <= block_size, so a page never spans two blocks)

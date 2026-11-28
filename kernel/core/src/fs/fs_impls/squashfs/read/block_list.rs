@@ -29,7 +29,7 @@
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    super::format::{block::BlockListEntry, inode::RegInode, superblock::ImageOffset},
+    super::format::{block::BlockListEntry, superblock::ImageOffset},
     data_cache::{BlockHold, BlockKey, DataCache},
     decompress::Decompressor,
     image::Image,
@@ -96,18 +96,18 @@ pub(in squashfs) struct BlockListCursor<'a> {
 }
 
 impl<'a> BlockListCursor<'a> {
-    /// Caller: inode::read_page_async. Callee: RegInode::data_block_count,
-    /// last_block_expected_len, MetaIndexPosition::block_list_position, MetadataReader::new.
+    /// Caller: inode::read_page_async. Callee: MetaIndexPosition::block_list_position,
+    /// MetadataReader::new.
     pub(in squashfs) fn new(
         image: &'a Image,
         cache: &'a MetadataCache,
         decompressor: &'a Decompressor,
         block_list: &BlockListStart,
-        inode: &RegInode,
+        last_expected_len: usize,
         start: Option<MetaIndexPosition>,
     ) -> Self {
         let block_size = image.super_block().block_size();
-        let block_count = inode.data_block_count(block_size);
+        let block_count = block_list.block_count();
         let (blocks_left, block_list_position, data_block_position) = match start {
             Some(position) => {
                 debug_assert!(position.data_block_index() <= block_count);
@@ -129,7 +129,7 @@ impl<'a> BlockListCursor<'a> {
             data_block_position,
             blocks_left,
             block_size,
-            last_expected_len: inode.last_block_expected_len(block_size),
+            last_expected_len,
         }
     }
 

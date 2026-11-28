@@ -9,6 +9,8 @@
 //! and its length is the inode's record of it,
 //! and the walk ends there rather than at a terminator,
 //! so a truncated image shows up as a walk that cannot finish a record.
+//! An index may move that start forward to a later run;
+//! the reported positions still count the same three bytes for `.` and `..`.
 //!
 //! Two numbering schemes meet here.
 //! A directory's content counts the three bytes that `.` and `..` would occupy,
@@ -23,8 +25,11 @@ use alloc::string::String;
 
 use super::{
     super::format::{
-        dir::{DirEntryHeader, DirHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN},
-        inode::{DirInode, InodeKind, InodeRef},
+        block::METADATA_BLOCK_SIZE,
+        dir::{
+            DirEntryHeader, DirHeader, DirIndexEntryHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN,
+        },
+        inode::{DirInode, InodeKind, InodeRef, LDirInode},
     },
     decompress::Decompressor,
     image::Image,
@@ -108,6 +113,96 @@ impl<'a> DirCursor<'a> {
             reader: MetadataReader::new(image, cache, decompressor, position),
             remaining: content_len,
             consumed: 0,
+            resume_at: start,
+            run_header: None,
+            run_entries_left: 0,
+            inodes: image.super_block().inodes(),
+        })
+    }
+
+    /// Returns a cursor that starts at the run the directory index selects.
+    pub(in squashfs) fn new_indexed(
+        image: &'a Image,
+        cache: &'a MetadataCache,
+        decompressor: &'a Decompressor,
+        inode: &LDirInode,
+        index_position: MetadataRef,
+        start: usize,
+    ) -> Result<Self> {
+        let directory_table_start = image.super_block().directory_table_start();
+        let directory_position = MetadataRef::from_table_offset(
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+            directory_table_start,
+        )
+        .ok_or_else(|| {
+            Error::with_message(
+                Errno::EIO,
+                "the directory offset is past its metadata block",
+            )
+        })?;
+        let content_len = (inode.stored_size_plus_dot_entries() as usize).saturating_sub(3);
+
+        let mut position = directory_position;
+        let mut consumed = 0;
+        let mut remaining = content_len;
+        if start > 3 {
+            let target = start - 3;
+            let mut reader = MetadataReader::new(image, cache, decompressor, index_position);
+            let mut selected: Option<(usize, u32)> = None;
+            let mut previous: Option<usize> = None;
+            for _ in 0..usize::from(inode.index_count()) {
+                let mut header_bytes = vec![0u8; DirIndexEntryHeader::SIZE];
+                if reader.read_exact(&mut header_bytes).is_err() {
+                    break;
+                }
+                let header = DirIndexEntryHeader::decode(&header_bytes)
+                    .expect("the index header buffer is exactly its size");
+                let name_len = header.name_len();
+                if name_len > MAX_NAME_LEN {
+                    break;
+                }
+                let index = header.index() as usize;
+                if previous.is_some_and(|last| index <= last) || index > target {
+                    break;
+                }
+                let mut name_bytes = vec![0u8; name_len];
+                if reader.read_exact(&mut name_bytes).is_err() {
+                    break;
+                }
+                selected = Some((index, header.start_block()));
+                previous = Some(index);
+            }
+
+            if let Some((index, start_block)) = selected {
+                let point = directory_table_start
+                    .checked_add(u64::from(start_block))
+                    .and_then(|block_position| {
+                        let in_block_offset =
+                            (index + usize::from(inode.in_block_offset())) % METADATA_BLOCK_SIZE;
+                        MetadataRef::new(block_position, in_block_offset)
+                    });
+                if let Some(point) = point {
+                    consumed = index;
+                    remaining = content_len.saturating_sub(index);
+                    position = point;
+                    // A point whose directory data cannot be read ends the walk
+                    // instead of failing it: the index declines to serve the seek.
+                    if remaining > 0
+                        && !cache
+                            .fetch(image, point.block_position(), decompressor)
+                            .is_ok_and(|block| block.contains_offset(point.in_block_offset()))
+                    {
+                        remaining = 0;
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            reader: MetadataReader::new(image, cache, decompressor, position),
+            remaining,
+            consumed,
             resume_at: start,
             run_header: None,
             run_entries_left: 0,

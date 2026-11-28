@@ -13,10 +13,10 @@
 //! assembling a record out of the metadata stream,
 //! and checking it against the mount,
 //! happens in the readers built on these bytes.
-//! This layer decodes the two bodies that a mount, a directory listing,
-//! and a small file need:
-//! the basic directory and the basic regular file.
-//! The extended and the special bodies arrive with the readers that need them;
+//! This layer decodes the four bodies that a mount, a directory listing,
+//! and a file read need:
+//! the basic and the extended bodies of a directory and of a regular file.
+//! The special bodies arrive with the readers that need them;
 //! their type words are named here,
 //! so an unknown word can be told apart from a known one.
 
@@ -277,6 +277,80 @@ impl RegInode {
 
 const _: () = assert!(size_of::<RegInode>() == RegInode::SIZE);
 
+/// Hold the LREG body's fixed-width fields in the image's order.
+///
+/// The body is forty bytes: three 8-byte values, then four 4-byte values.
+/// With the shared 16-byte header the whole fixed part is 56 bytes,
+/// and the block list follows it with no padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct LRegInode {
+    /// Hold the first data block's absolute image position.
+    data_block_start: u64,
+    /// Hold the file's length in bytes.
+    file_size: u64,
+    /// Hold the number of sparse bytes the file states.
+    sparse: u64,
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the fragment index, or `0xffff_ffff` when the file has no fragment.
+    fragment_index: u32,
+    /// Hold the tail's byte offset inside the fragment block.
+    fragment_in_block_offset: u32,
+    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    xattr_index: u32,
+}
+
+impl LRegInode {
+    /// Give the LREG body its forty bytes.
+    pub(in squashfs) const SIZE: usize = 40;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the first data block's absolute image position.
+    pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
+        self.data_block_start
+    }
+
+    /// Returns the file's length in bytes.
+    pub(in squashfs) fn file_size(&self) -> u64 {
+        self.file_size
+    }
+
+    /// Returns the number of sparse bytes the file states.
+    pub(in squashfs) fn sparse(&self) -> u64 {
+        self.sparse
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the fragment index, or `0xffff_ffff` when the file has no fragment.
+    pub(in squashfs) fn fragment_index(&self) -> u32 {
+        self.fragment_index
+    }
+
+    /// Returns the tail's byte offset inside the fragment block.
+    pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
+        self.fragment_in_block_offset
+    }
+
+    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    pub(in squashfs) fn xattr_index(&self) -> u32 {
+        self.xattr_index
+    }
+}
+
+const _: () = assert!(size_of::<LRegInode>() == LRegInode::SIZE);
+
 /// Produced by: DirInode::decode. Users: read::dir::DirCursor::new, inode::metadata_impl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -332,3 +406,77 @@ impl DirInode {
 }
 
 const _: () = assert!(size_of::<DirInode>() == DirInode::SIZE);
+
+/// Hold the LDIR body's fixed-width fields in the image's order.
+///
+/// The body is twenty-four bytes: four 4-byte values, two 2-byte values, then
+/// the 4-byte xattr id. With the shared 16-byte header the whole fixed part is
+/// 40 bytes, and the index array follows it with no padding.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct LDirInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the directory data's byte count plus the three synthesized bytes.
+    stored_size_plus_dot_entries: u32,
+    /// Hold the directory metadata block's table-relative offset.
+    directory_table_offset: u32,
+    /// Hold the parent directory's inode number.
+    parent_inode: u32,
+    /// Hold the number of index entries that follow the body.
+    index_count: u16,
+    /// Hold the directory data's offset inside the first metadata block.
+    in_block_offset: u16,
+    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    xattr_index: u32,
+}
+
+impl LDirInode {
+    /// Give the LDIR body its twenty-four bytes.
+    pub(in squashfs) const SIZE: usize = 24;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the directory data's byte count plus the three synthesized bytes.
+    pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u32 {
+        self.stored_size_plus_dot_entries
+    }
+
+    /// Returns the directory metadata block's table-relative offset.
+    pub(in squashfs) fn directory_table_offset(&self) -> u32 {
+        self.directory_table_offset
+    }
+
+    /// Returns the parent directory's inode number.
+    pub(in squashfs) fn parent_inode(&self) -> u32 {
+        self.parent_inode
+    }
+
+    /// Returns the number of index entries that follow the body.
+    pub(in squashfs) fn index_count(&self) -> u16 {
+        self.index_count
+    }
+
+    /// Returns the directory data's offset inside the first metadata block.
+    pub(in squashfs) fn in_block_offset(&self) -> u16 {
+        self.in_block_offset
+    }
+
+    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    pub(in squashfs) fn xattr_index(&self) -> u32 {
+        self.xattr_index
+    }
+}
+
+const _: () = assert!(size_of::<LDirInode>() == LDirInode::SIZE);

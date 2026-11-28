@@ -64,10 +64,6 @@
 //! the header is in hand, so no later step reaches for a slot through the mount's
 //! lock.
 
-#![expect(
-    unused_variables,
-    reason = "the slot bodies are deferred, so `position`'s parameters and their helpers are unused"
-)]
 #![short_vis_path::add(squashfs)]
 
 use super::{
@@ -77,7 +73,7 @@ use super::{
     },
     decompress::Decompressor,
     image::Image,
-    metadata::MetadataRef,
+    metadata::{MetadataReader, MetadataRef},
     metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
@@ -125,16 +121,48 @@ impl MetaIndex {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<Option<MetaIndexPosition>> {
-        // TODO: take slots in rounds (acquire, clear, fill) until a
-        // point reaches the target, no slot is free, or a round records no point.
-        Ok(None)
+        if target_block >= block_list.block_count() {
+            return Ok(None);
+        }
+
+        let skip = Self::skip(block_list.block_count());
+        let step = skip * ITEMS_PER_METADATA_BLOCK;
+        let scaled_target = target_block / step;
+        // A target inside the first step has no point before it to resume from.
+        if scaled_target == 0 {
+            return Ok(None);
+        }
+
+        let mut from: Option<MetaIndexPosition> = None;
+        loop {
+            let lower_scaled = match from {
+                Some(point) => point.data_block_index() / step + 1,
+                None => 1,
+            };
+            let Some(claim) = self.acquire(inode_number, lower_scaled, scaled_target, skip) else {
+                return Ok(from);
+            };
+            let Some(point) =
+                claim.fill(block_list, from, target_block, image, cache, decompressor)?
+            else {
+                return Ok(from);
+            };
+
+            if point.data_block_index() / step == scaled_target {
+                return Ok(Some(point));
+            }
+            if from.is_some_and(|last| point.data_block_index() <= last.data_block_index()) {
+                return Ok(from);
+            }
+            from = Some(point);
+        }
     }
 
     /// Caller: MetaIndex::position. Callee: none.
     fn skip(blocks: usize) -> usize {
         // min(MAX_SKIP, blocks / ((ENTRIES_PER_SLOT + 1) * ITEMS_PER_METADATA_BLOCK) + 1);
         // the divisor counts one point more than a slot holds.
-        todo!()
+        (blocks / ((ENTRIES_PER_SLOT + 1) * ITEMS_PER_METADATA_BLOCK) + 1).min(MAX_SKIP)
     }
 
     /// Caller: MetaIndex::position. Callee: MetaIndexState::locate.
@@ -145,9 +173,51 @@ impl MetaIndex {
         scaled_target: usize,
         skip: usize,
     ) -> Option<MetaIndexClaim<'_>> {
-        // Reuse the latest matching slot, else take an unheld slot at the rotation
-        // pointer; write inode number, first scaled block, step, and the held mark.
-        todo!()
+        let mut state = self.state.lock();
+        if state.slots.is_none() {
+            state.slots = Some(Box::new(core::array::from_fn(|_| MetaSlot::new())));
+        }
+
+        let matched = state.locate(inode_number, lower_scaled, scaled_target);
+        let index = match matched {
+            Some(index) => index,
+            None => {
+                let index = {
+                    let slots = state.slots.as_ref().expect("the slots were just allocated");
+                    (0..SLOT_COUNT)
+                        .map(|offset| (state.next + offset) % SLOT_COUNT)
+                        .find(|&candidate| !slots[candidate].locked)?
+                };
+                state.next = (index + 1) % SLOT_COUNT;
+                index
+            }
+        };
+
+        let slot = &mut state.slots.as_mut().expect("the slots were just allocated")[index];
+        let fresh = matched.is_none();
+        slot.inode_number = inode_number;
+        slot.locked = true;
+        if fresh {
+            slot.first_scaled_block = lower_scaled;
+            slot.skip = skip;
+        }
+        let claim_skip = slot.skip;
+        let first_scaled_block = slot.first_scaled_block;
+        let points = Arc::clone(&slot.points);
+        drop(state);
+
+        // Emptying the points is unobservable once the slot is held: no search sees it.
+        if fresh {
+            points.lock().entries = 0;
+        }
+
+        Some(MetaIndexClaim {
+            index: self,
+            slot: index,
+            points,
+            skip: claim_skip,
+            first_scaled_block,
+        })
     }
 }
 
@@ -167,9 +237,25 @@ impl MetaIndexState {
         lower_scaled: usize,
         scaled_target: usize,
     ) -> Option<usize> {
-        // Match on the inode number, an unheld slot, and the first-point interval;
-        // keep the latest match, and the last found on a tie.
-        todo!()
+        let slots = self.slots.as_ref()?;
+        let mut found = None;
+        let mut latest = 0;
+        for (index, slot) in slots.iter().enumerate() {
+            if slot.locked || slot.inode_number != inode_number {
+                continue;
+            }
+            if slot.first_scaled_block < lower_scaled || slot.first_scaled_block > scaled_target {
+                continue;
+            }
+            if scaled_target - slot.first_scaled_block >= ENTRIES_PER_SLOT {
+                continue;
+            }
+            if found.is_none() || slot.first_scaled_block >= latest {
+                found = Some(index);
+                latest = slot.first_scaled_block;
+            }
+        }
+        found
     }
 }
 
@@ -185,6 +271,26 @@ struct MetaSlot {
     locked: bool,
     /// Owner: MetaSlot. Users: MetaIndexClaim::push, fill, release.
     points: Arc<Mutex<MetaSlotPoints>>,
+}
+
+impl MetaSlot {
+    /// Returns a slot that belongs to no file and holds no point.
+    fn new() -> Self {
+        Self {
+            inode_number: 0,
+            first_scaled_block: 0,
+            skip: 0,
+            locked: false,
+            points: Arc::new(Mutex::new(MetaSlotPoints {
+                entries: 0,
+                points: core::array::from_fn(|_| MetaEntry {
+                    data_block_start: 0,
+                    inode_table_offset: 0,
+                    in_block_offset: 0,
+                }),
+            })),
+        }
+    }
 }
 
 /// Produced by: MetaIndex::acquire. Users: MetaIndexClaim::push, fill, release.
@@ -213,12 +319,24 @@ impl MetaEntry {
         inode_table_start: ImageOffset,
     ) -> Option<Self> {
         debug_assert!(position.block_position() >= inode_table_start);
-        todo!()
+        let inode_table_offset = position.block_position().checked_sub(inode_table_start)?;
+        let inode_table_offset = u32::try_from(inode_table_offset).ok()?;
+        let in_block_offset = u16::try_from(position.in_block_offset()).ok()?;
+        Some(Self {
+            data_block_start,
+            inode_table_offset,
+            in_block_offset,
+        })
     }
 
     /// Caller: MetaIndexClaim::fill. Callee: MetadataRef::from_table_offset.
     fn position(&self, inode_table_start: ImageOffset) -> MetadataRef {
-        todo!()
+        MetadataRef::from_table_offset(
+            self.inode_table_offset,
+            self.in_block_offset,
+            inode_table_start,
+        )
+        .expect("a recorded point lies inside the inode table")
     }
 }
 
@@ -236,17 +354,17 @@ pub(in squashfs) struct MetaIndexPosition {
 impl MetaIndexPosition {
     /// Caller: BlockListCursor::new. Callee: none.
     pub(in squashfs) fn data_block_index(&self) -> usize {
-        todo!()
+        self.data_block_index
     }
 
     /// Caller: BlockListCursor::new. Callee: none.
     pub(in squashfs) fn block_list_position(&self) -> MetadataRef {
-        todo!()
+        self.block_list_position
     }
 
     /// Caller: BlockListCursor::new. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        todo!()
+        self.data_block_start
     }
 }
 
@@ -301,12 +419,29 @@ struct MetaIndexClaim<'a> {
     points: Arc<Mutex<MetaSlotPoints>>,
     /// Owner: MetaIndexClaim. Users: fill.
     skip: usize,
+    /// Hold the scaled block number of the slot's first point.
+    first_scaled_block: usize,
 }
 
 impl MetaIndexClaim<'_> {
     /// Caller: MetaIndexClaim::fill. Callee: MetaEntry::record.
     fn push(&self, point: &MetaIndexPosition) -> bool {
-        todo!()
+        let Some(entry) = MetaEntry::record(
+            point.block_list_position(),
+            point.data_block_start(),
+            self.index.inode_table_start,
+        ) else {
+            return false;
+        };
+
+        let mut points = self.points.lock();
+        if points.entries == ENTRIES_PER_SLOT {
+            return false;
+        }
+        let index = points.entries;
+        points.points[index] = entry;
+        points.entries += 1;
+        true
     }
 
     /// Caller: MetaIndex::position. Callee: MetaEntry::record, position,
@@ -320,19 +455,114 @@ impl MetaIndexClaim<'_> {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<Option<MetaIndexPosition>> {
-        // Continue from the slot's last point, or from `from` when it has none; each
-        // turn reads one step of entries and records a point at the block reached.
-        todo!()
+        let step = self.skip * ITEMS_PER_METADATA_BLOCK;
+        let scaled_target = target_block / step;
+        debug_assert!(self.first_scaled_block <= scaled_target);
+        debug_assert!(from.is_none_or(|point| point.data_block_index() / step < scaled_target));
+
+        // The target's point, when this slot recorded it on an earlier fill.
+        let stored = {
+            let points = self.points.lock();
+            let offset = scaled_target.saturating_sub(self.first_scaled_block);
+            if self.first_scaled_block <= scaled_target && offset < points.entries {
+                let entry = &points.points[offset];
+                Some(MetaIndexPosition {
+                    data_block_index: scaled_target * step,
+                    block_list_position: entry.position(self.index.inode_table_start),
+                    data_block_start: entry.data_block_start,
+                })
+            } else {
+                None
+            }
+        };
+        if let Some(point) = stored {
+            return Ok(Some(point));
+        }
+
+        // Continue from the slot's last point, or from `from` when it has none.
+        let (mut scaled, mut data_block_start, block_list_position) = {
+            let points = self.points.lock();
+            if points.entries > 0 {
+                let entry = &points.points[points.entries - 1];
+                (
+                    self.first_scaled_block + points.entries - 1,
+                    entry.data_block_start,
+                    entry.position(self.index.inode_table_start),
+                )
+            } else if let Some(point) = from {
+                (
+                    point.data_block_index() / step,
+                    point.data_block_start(),
+                    point.block_list_position(),
+                )
+            } else {
+                (
+                    0,
+                    block_list.data_block_start(),
+                    block_list.block_list_position(),
+                )
+            }
+        };
+
+        // Each turn reads one step of entries and records a point at the block reached.
+        let block_size = image.super_block().block_size();
+        let mut reader = MetadataReader::new(image, cache, decompressor, block_list_position);
+        let mut buffer = vec![0u8; step * BlockListEntry::SIZE];
+        let mut entries = self.points.lock().entries;
+        let mut point = None;
+        while entries < ENTRIES_PER_SLOT && scaled < scaled_target {
+            reader.read_exact(&mut buffer)?;
+            for word in buffer.as_chunks::<{ BlockListEntry::SIZE }>().0 {
+                let entry = BlockListEntry::decode(word).ok_or_else(|| {
+                    Error::with_message(Errno::EIO, "the block list entry is invalid")
+                })?;
+                if entry.stored_len() > block_size {
+                    return_errno_with_message!(
+                        Errno::EIO,
+                        "the block list entry states more bytes than a block holds"
+                    );
+                }
+                data_block_start = data_block_start
+                    .checked_add(entry.stored_len() as u64)
+                    .ok_or_else(|| {
+                        Error::with_message(Errno::EIO, "the data block position overflows")
+                    })?;
+            }
+
+            scaled += 1;
+            let reached = MetaIndexPosition {
+                data_block_index: scaled * step,
+                block_list_position: reader.position(),
+                data_block_start,
+            };
+            let recorded = self.push(&reached);
+            point = Some(reached);
+            if !recorded {
+                break;
+            }
+            entries += 1;
+        }
+
+        Ok(point)
     }
 
     /// Caller: MetaIndexClaim::drop. Callee: none.
     fn release(&self) {
-        todo!()
+        let entries = self.points.lock().entries;
+        let mut state = self.index.state.lock();
+        let slot = &mut state.slots.as_mut().expect("a claimed slot exists")[self.slot];
+        // A slot without a point states nothing any later search can reuse.
+        if entries == 0 {
+            slot.inode_number = 0;
+            slot.first_scaled_block = 0;
+            slot.skip = 0;
+        }
+        slot.locked = false;
     }
 }
 
 impl Drop for MetaIndexClaim<'_> {
     fn drop(&mut self) {
-        todo!()
+        self.release();
     }
 }
