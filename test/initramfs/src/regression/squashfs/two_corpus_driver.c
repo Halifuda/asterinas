@@ -12,7 +12,9 @@
  *
  *   rstat:<path>              stat plus st_rdev
  *   read:<path>               read the whole file and hash it
- *   read_errno:<path>:<E>     pread one byte, expect errno E
+ *   read_errno:<path>:<E>     pread one byte at offset 0, expect errno E
+ *   read_errno:<path>:<off>:<E>
+ *                             pread one byte at offset, expect errno E
  *   seekdir:<path>:<pos>      lseek the directory to pos, then getdents
  *
  * Every read prints the SHA-256 of the bytes returned; the host verifier
@@ -153,6 +155,26 @@ static int two_seekdir(const char *path, off_t pos)
 	return rc || !eof;
 }
 
+static int two_pread_errno_at(const char *path, off_t offset, int want)
+{
+	char byte;
+	int err = 0;
+	int fd = open(path, O_RDONLY);
+
+	if (fd < 0) {
+		err = errno;
+	} else {
+		ssize_t got = pread(fd, &byte, 1, offset);
+
+		if (got < 0)
+			err = errno;
+		close(fd);
+	}
+	printf("pread path=%s offset=%lld errno=%d want=%d\n", path,
+	       (long long)offset, err, want);
+	return err == want ? 0 : 1;
+}
+
 static int two_split(char *op, char *parts[TWO_PARTS])
 {
 	int count = 0;
@@ -221,6 +243,10 @@ int two_corpus_main(int argc, char **argv)
 			rc = two_read_all(child);
 		} else if (nparts == 3) {
 			rc = op_pread_errno(child, errno_by_name(parts[2]));
+		} else if (nparts == 4) {
+			rc = two_pread_errno_at(
+				child, (off_t)strtoll(parts[2], NULL, 0),
+				errno_by_name(parts[3]));
 		} else {
 			rc = 2;
 		}

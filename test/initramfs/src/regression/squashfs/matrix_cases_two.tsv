@@ -27,5 +27,5 @@ ct01-032	T-19	bad2_lreg_frag_zero_size.sqfs	56a1ec4c036176ba0b60b452416360d066af
 ct01-033	T-20	bad2_lreg_frag_oob.sqfs	77ace68b7de84f1b0a581192445663a575f73bd675d632dba10c4cbd2f708eb9	270336	stat_errno:/tail.bin:EIO	EIO
 ct01-034	T-20	bad2_lreg_frag_meta.sqfs	136c7b6da490b300e50cbf06a5f37aed6d942fbb28865553486a602c95cac2ba	270336	stat_errno:/tail.bin:EIO	EIO
 ct01-035	T-20	bad2_lreg_frag_reserved.sqfs	4b3d9226fbcb27a7f1257faa95fb7f31fb5eaab0180663dcc2df5204543636b4	270336	stat_errno:/tail.bin:EIO	EIO
-ct01-036	T-21	bad2_biglist_meta_badgzip.sqfs	f2d7959d1b419333950923c3c338213e0b25dad30d917af58844c5ef8935c52e	8773632	read_errno:/biglist.bin:EIO	EIO
+ct01-036	T-21	bad2_biglist_meta_badgzip.sqfs	f2d7959d1b419333950923c3c338213e0b25dad30d917af58844c5ef8935c52e	8773632	read_errno:/biglist.bin:8331264:EIO	EIO
 ct01-037	T-21	bad2_biglist_data_oob.sqfs	5cb9fe0864daac51d3d90444a08861bdab9b66737011b7de6821a14169ec2a60	8773632	read_errno:/biglist.bin:EIO	EIO
