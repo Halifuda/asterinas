@@ -524,6 +524,13 @@ impl SquashfsInode {
 
     /// Returns the symbolic link's target; a target that is not UTF-8 is `EILSEQ`.
     pub(in squashfs) fn read_link_impl(&self) -> Result<SymbolicLink> {
+        if !matches!(
+            self.record().kind(),
+            InodeKind::Symlink | InodeKind::ExtendedSymlink
+        ) {
+            return_errno_with_message!(Errno::EINVAL, "the inode is not a symbolic link");
+        }
+
         let fs = self.mount();
         let target =
             self.record()
