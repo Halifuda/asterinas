@@ -93,7 +93,8 @@
 //! Any other prefix cannot name an entry through the VFS; if one reaches the walk
 //! anyway, no prefix matches and the walk ends in `ENODATA`.
 //! Reserved type bits do not hide an entry from the value lookup: the listing skips
-//! it, but the lookup matches on the low 8 bits and the out-of-line bit only.
+//! it, but the value lookup ignores bits 9-15: it compares the low 8 bits and the
+//! bare name, and reads bit 8 only to choose the value form.
 //!
 //! The reader borrows the image, one decompression handle, and the shared metadata
 //! cache for the length of one call; it holds no image of its own and caches nothing.
@@ -113,7 +114,8 @@ use crate::prelude::*;
 /// Users: XattrGroupReader::get.
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
-/// Caller: XattrGroupReader::list, get. Callee: MetadataReader::read_exact.
+/// Skips stored bytes in 512-byte chunks, so an image-stated length never sizes an
+/// allocation.
 fn skip_stored_bytes(reader: &mut MetadataReader<'_>, len: usize) -> Result<()> {
     let mut chunk = [0u8; 512];
     let mut remaining = len;
@@ -125,8 +127,7 @@ fn skip_stored_bytes(reader: &mut MetadataReader<'_>, len: usize) -> Result<()> 
     Ok(())
 }
 
-/// Caller: XattrGroupReader::get. Callee: MetadataReader::read_exact,
-/// VmWriter::write_fallible.
+/// Copies stored bytes to the writer in 512-byte chunks.
 fn write_stored_bytes(
     reader: &mut MetadataReader<'_>,
     writer: &mut VmWriter,

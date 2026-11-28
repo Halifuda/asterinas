@@ -66,21 +66,15 @@ impl XattrRef {
     /// Users: XattrIdEntry::decode.
     pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
 
-    /// Users: the tiling assertion below.
+    /// Counts the bits the reference spends on the in-block offset.
     const IN_BLOCK_OFFSET_BITS: u32 = 8 * TableRefEncoding::IN_BLOCK_OFFSET_WIDTH as u32;
 
-    /// Users: XattrRef::decode, the tiling assertion below.
+    /// Counts the bits the reference spends on the table offset.
     const TABLE_OFFSET_BITS: u32 = 8 * TableRefEncoding::TABLE_OFFSET_WIDTH as u32;
-
-    /// Users: XattrRef::decode.
-    const TABLE_OFFSET_LIMIT: u64 = 1u64 << Self::TABLE_OFFSET_BITS;
 
     /// Caller: XattrIdEntry::decode. Callee: TableRefEncoding::decode.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let encoding = TableRefEncoding::decode(bytes)?;
-        if encoding.table_offset() >= Self::TABLE_OFFSET_LIMIT {
-            return None;
-        }
         Some(Self {
             xattr_table_offset: encoding.table_offset(),
             in_block_offset: encoding.in_block_offset(),
