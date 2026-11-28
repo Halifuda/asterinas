@@ -22,7 +22,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use super::superblock::ImageOffset;
+use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
 use crate::prelude::Pod;
 
 /// Produced by: InodeKind::from_inode_type, from_dir_entry_type. Users: read::inode_record.
@@ -106,36 +106,15 @@ pub(in squashfs) struct InodeRef {
 
 impl InodeRef {
     /// Users: read::inode_record::InodeRecord::read.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
 
-    /// Start the in-block offset at the first byte of the reference.
-    const IN_BLOCK_OFFSET_POS: usize = 0;
-    /// Give the in-block offset two bytes.
-    const IN_BLOCK_OFFSET_WIDTH: usize = 2;
-    /// Mask the reference down to its in-block offset.
-    const IN_BLOCK_OFFSET_MASK: u64 = (1 << (8 * Self::IN_BLOCK_OFFSET_WIDTH)) - 1;
-    /// Start the table-relative offset right after the in-block offset.
-    const INODE_TABLE_OFFSET_POS: usize = 2;
-    /// Give the table-relative offset its six-byte, 48-bit width.
-    const INODE_TABLE_OFFSET_WIDTH: usize = 6;
     /// Bound the table-relative offset to the 48 bits the image stores.
-    const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * Self::INODE_TABLE_OFFSET_WIDTH);
+    const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * TableRefEncoding::TABLE_OFFSET_WIDTH);
 
-    /// Caller: SuperBlock::decode. Callee: none.
+    /// Caller: SuperBlock::decode. Callee: TableRefEncoding::decode, from_parts.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
-            return None;
-        }
-        // The low 16 bits are the in-block offset; the high 48 bits are the table offset.
-        let value = u64::from_le_bytes(
-            bytes[..Self::SIZE]
-                .try_into()
-                .expect("the reference width is checked"),
-        );
-        Self::from_parts(
-            value >> (8 * Self::IN_BLOCK_OFFSET_WIDTH),
-            (value & Self::IN_BLOCK_OFFSET_MASK) as u16,
-        )
+        let encoding = TableRefEncoding::decode(bytes)?;
+        Self::from_parts(encoding.table_offset(), encoding.in_block_offset())
     }
 
     /// Caller: read::dir::DirCursor::next_entry. Callee: none.
@@ -159,18 +138,6 @@ impl InodeRef {
         self.in_block_offset
     }
 }
-
-// Tiling: the fields start where the previous one ends and fill the record exactly.
-const _: () = {
-    assert!(InodeRef::IN_BLOCK_OFFSET_POS == 0);
-    assert!(
-        InodeRef::IN_BLOCK_OFFSET_POS + InodeRef::IN_BLOCK_OFFSET_WIDTH
-            == InodeRef::INODE_TABLE_OFFSET_POS
-    );
-    assert!(
-        InodeRef::INODE_TABLE_OFFSET_POS + InodeRef::INODE_TABLE_OFFSET_WIDTH == InodeRef::SIZE
-    );
-};
 
 /// Produced by: InodeHeader::decode. Users: read::inode_record::InodeRecord.
 #[repr(C)]

@@ -17,8 +17,9 @@
 //! The id entry's reference and the out-of-line reference are the same 48-bit-plus-16-bit
 //! shape, both counted from the xattr data area's image position, not from zero.
 //!
-//! [`XattrRef`] is that shape in the image's own terms, and its `decode` is the only
-//! place the 48-bit offset is separated from the 16-bit in-block offset.
+//! [`XattrRef`] is that shape in the image's own terms; `XattrRef::decode` delegates to
+//! `TableRefEncoding`, which is the only place the 48-bit offset is separated from the
+//! 16-bit in-block offset.
 //! An out-of-line value's reader will decode this type and resolve it against the
 //! data area's position the same way; no such reader exists yet.
 //! Resolving a reference against the data area's position belongs to the reader, so
@@ -35,7 +36,7 @@
 #![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
-use super::superblock::ImageOffset;
+use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
 
 /// Users: XattrEntryHeader::prefix.
 const XATTR_PREFIX_MASK: u16 = 0x00ff;
@@ -63,11 +64,15 @@ pub(in squashfs) struct XattrRef {
 
 impl XattrRef {
     /// Users: XattrIdEntry::decode.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
 
-    /// Caller: XattrIdEntry::decode. Callee: none.
+    /// Caller: XattrIdEntry::decode. Callee: TableRefEncoding::decode.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        let encoding = TableRefEncoding::decode(bytes)?;
+        Some(Self {
+            xattr_table_offset: encoding.table_offset(),
+            in_block_offset: encoding.in_block_offset(),
+        })
     }
 
     /// Caller: MetadataRef::from_xattr_ref. Callee: none.

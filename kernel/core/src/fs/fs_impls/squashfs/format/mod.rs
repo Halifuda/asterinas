@@ -15,7 +15,9 @@
 //!   the reader above (read/), then the VFS
 //! ```
 //!
-//! Every type here decodes a fixed-width record from bytes the caller already holds.
+//! Every record here decodes a fixed-width value from bytes the caller already holds.
+//! The shared table-relative splitter is not a record of its own:
+//! it separates the same eight bytes for the records that carry a reference.
 //! Nothing here performs I/O, holds a reference, or allocates:
 //! a decode either hands back a checked value or returns `None`,
 //! so an image's bytes never reach a reader as a half-valid structure.
@@ -35,7 +37,8 @@
 //! field and has no byte-identical form of its own.
 //! A record's byte layout is stated once:
 //! a `Pod` record's by its field declarations,
-//! a transforming record's by the named layout constants its `decode` uses,
+//! a transforming record's by the named layout constants its `decode` uses
+//! or of the shared splitter it delegates to,
 //! and no second struct restates the same offsets.
 //!
 //! Every caller hands `decode` a byte range of exactly the record's width.
@@ -64,6 +67,7 @@
 //! | `fragment` | The fragment entry and the index entry that names its metadata block |
 //! | `inode` | The inode reference, the record header, and the inode record bodies |
 //! | `superblock` | The 96-byte superblock and the geometry it states |
+//! | `table_ref` | The eight-byte encoding that table-relative references share |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
 
 #![short_vis_path::add(squashfs)]
@@ -73,4 +77,5 @@ pub(in squashfs) mod dir;
 pub(in squashfs) mod fragment;
 pub(in squashfs) mod inode;
 pub(in squashfs) mod superblock;
+pub(in squashfs) mod table_ref;
 pub(in squashfs) mod xattr;
