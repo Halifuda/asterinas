@@ -52,7 +52,20 @@ impl IdTable {
 
         let next_table = match super_block.xattr_id_table_start() {
             NO_TABLE_START => super_block.stored_bytes(),
-            start => start,
+            start => {
+                // The id index table is followed by the xattr data area; the xattr id
+                // table header at the image's end records where that area begins.
+                let mut header = [0u8; 8];
+                image.read_exact_at(start, &mut header)?;
+                let xattr_data_start = u64::from_le_bytes(header);
+                if xattr_data_start > super_block.stored_bytes() {
+                    return_errno_with_message!(
+                        Errno::EIO,
+                        "the xattr data area starts past the image"
+                    );
+                }
+                xattr_data_start
+            }
         };
         if next_table.checked_sub(super_block.id_table_start()) != Some(index_len as u64) {
             return_errno_with_message!(
