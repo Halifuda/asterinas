@@ -28,8 +28,8 @@
 //! named for the unit it states, so a walk is never resumed from a point stated in
 //! the wrong unit.
 //!
-//! The index is not a cache and decides nothing about correctness: every answer it
-//! gives can also be found by walking the list.
+//! The index shortens a walk but decides nothing about correctness: every answer
+//! it gives can also be found by walking the list.
 //! Every way it can decline, whether a target inside the first step, a slot another
 //! reader holds, or a position its entry cannot state, costs a walk and nothing
 //! else, and none of them is an error.
@@ -40,11 +40,16 @@
 //! The slots appear when a file is first indexed and not before, so a mount that
 //! reads only small files never pays for them.
 //!
+//! A slot also records the block list it indexes: its block count, the position of
+//! its first entry, and the image position of its first data block.
+//! A slot serves only a record with the same inode number and the same block list,
+//! so two records that share an inode number never read each other's points.
+//!
 //! # Locking
 //!
-//! One mutex per mount guards the slot headers: which file each slot belongs to,
-//! whether one is held, where its first point begins, its step, and the rotation
-//! pointer that chooses the slot a new file takes.
+//! One mutex per mount guards the slot headers: which file and which block list
+//! each slot belongs to, whether one is held, where its first point begins, its
+//! step, and the rotation pointer that chooses the slot a new file takes.
 //! It is held to search the slots, to mark one, and to return it, and it is
 //! released before the block list is read.
 //!
@@ -55,11 +60,13 @@
 //! block list is read.
 //!
 //! The two are never held together, and no step takes one while holding the other:
-//! taking a slot writes its header under the mount's lock, releases that lock, and
-//! then empties the points under the slot's lock, which no search can observe
-//! because the slot is already marked held; returning a slot reads the point count
-//! under the slot's lock, releases it, and then clears the header under the mount's
-//! lock.
+//! taking a slot that already serves the same file and block list keeps its points
+//! and only marks it held; a newly assigned slot writes its header under the mount's
+//! lock, releases that lock, and then empties the points under the slot's lock,
+//! which no search can observe because the slot is already marked held; returning a
+//! slot reads the point count under the slot's lock, releases it, and then clears
+//! the held mark under the mount's lock, clearing the header only when the slot
+//! holds no point.
 //! A hold copies the header values it needs and takes a handle to the points while
 //! the header is in hand, so no later step reaches for a slot through the mount's
 //! lock.
@@ -139,7 +146,9 @@ impl MetaIndex {
                 Some(point) => point.data_block_index() / step + 1,
                 None => 1,
             };
-            let Some(claim) = self.acquire(inode_number, lower_scaled, scaled_target, skip) else {
+            let Some(claim) =
+                self.acquire(inode_number, block_list, lower_scaled, scaled_target, skip)
+            else {
                 return Ok(from);
             };
             let Some(point) =
@@ -169,6 +178,7 @@ impl MetaIndex {
     fn acquire(
         &self,
         inode_number: u32,
+        block_list: &BlockListStart,
         lower_scaled: usize,
         scaled_target: usize,
         skip: usize,
@@ -178,7 +188,7 @@ impl MetaIndex {
             state.slots = Some(Box::new(core::array::from_fn(|_| MetaSlot::new())));
         }
 
-        let matched = state.locate(inode_number, lower_scaled, scaled_target);
+        let matched = state.locate(inode_number, block_list, lower_scaled, scaled_target);
         let index = match matched {
             Some(index) => index,
             None => {
@@ -200,6 +210,9 @@ impl MetaIndex {
         if fresh {
             slot.first_scaled_block = lower_scaled;
             slot.skip = skip;
+            slot.block_count = block_list.block_count();
+            slot.block_list_position = block_list.block_list_position();
+            slot.data_block_start = block_list.data_block_start();
         }
         let claim_skip = slot.skip;
         let first_scaled_block = slot.first_scaled_block;
@@ -234,6 +247,7 @@ impl MetaIndexState {
     fn locate(
         &self,
         inode_number: u32,
+        block_list: &BlockListStart,
         lower_scaled: usize,
         scaled_target: usize,
     ) -> Option<usize> {
@@ -241,7 +255,12 @@ impl MetaIndexState {
         let mut found = None;
         let mut latest = 0;
         for (index, slot) in slots.iter().enumerate() {
-            if slot.locked || slot.inode_number != inode_number {
+            if slot.locked
+                || slot.inode_number != inode_number
+                || slot.block_count != block_list.block_count()
+                || slot.block_list_position != block_list.block_list_position()
+                || slot.data_block_start != block_list.data_block_start()
+            {
                 continue;
             }
             if slot.first_scaled_block < lower_scaled || slot.first_scaled_block > scaled_target {
@@ -269,6 +288,12 @@ struct MetaSlot {
     skip: usize,
     /// Owner: MetaSlot. Users: locate, acquire, MetaIndexClaim::release.
     locked: bool,
+    /// Hold the number of blocks in the indexed list.
+    block_count: usize,
+    /// Hold the position of the indexed list's first entry.
+    block_list_position: MetadataRef,
+    /// Hold the image position of the indexed list's first data block.
+    data_block_start: ImageOffset,
     /// Owner: MetaSlot. Users: MetaIndexClaim::push, fill, release.
     points: Arc<Mutex<MetaSlotPoints>>,
 }
@@ -281,6 +306,10 @@ impl MetaSlot {
             first_scaled_block: 0,
             skip: 0,
             locked: false,
+            block_count: 0,
+            block_list_position: MetadataRef::new(0, 0)
+                .expect("a zero in-block offset is inside a metadata block"),
+            data_block_start: 0,
             points: Arc::new(Mutex::new(MetaSlotPoints {
                 entries: 0,
                 points: core::array::from_fn(|_| MetaEntry {
