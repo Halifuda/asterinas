@@ -10,6 +10,7 @@
  * Additional driver_op forms (one op per case, see manifests/n_cases.tsv):
  *
  *   rstat:<path>                    stat plus st_rdev
+ *   rstat:<path>:nofollow           lstat plus st_rdev (the link itself)
  *   readlink:<path>:<buflen>        readlink with a bounded buffer
  *   readlink:<path>:<buflen>:<E>    readlink expected to fail with errno E
  *   readlink_errno_many:<p1>:<p2>.. readlink each path (buflen 4096) and
@@ -30,11 +31,11 @@ int zero_corpus_main(int argc, char **argv);
 
 #define TWO_FIVE_PARTS 12
 
-static int sl_rich_stat(const char *path)
+static int sl_rich_stat(const char *path, int follow)
 {
 	struct stat st;
 
-	if (stat(path, &st) != 0) {
+	if ((follow ? stat(path, &st) : lstat(path, &st)) != 0) {
 		printf("rstat path=%s rc=-1 errno=%d\n", path, errno);
 		return 1;
 	}
@@ -187,16 +188,28 @@ int twofive_corpus_main(int argc, char **argv)
 		path_join(child, mnt, parts[1]);
 		rc = sl_readlink(child, (size_t)strtoull(parts[2], NULL, 0),
 				 nparts == 4 ? twofive_errno(parts[3]) : -1);
+	} else if (strcmp(parts[0], "rstat") == 0) {
+		int follow = 1;
+
+		if (nparts == 3) {
+			if (strcmp(parts[2], "nofollow") != 0) {
+				unmount_image(mnt);
+				return 2;
+			}
+			follow = 0;
+		} else if (nparts != 2) {
+			unmount_image(mnt);
+			return 2;
+		}
+		path_join(child, mnt, parts[1]);
+		rc = sl_rich_stat(child, follow);
 	} else {
 		if (nparts != 2) {
 			unmount_image(mnt);
 			return 2;
 		}
 		path_join(child, mnt, parts[1]);
-		if (strcmp(parts[0], "lookup_nofollow") == 0)
-			rc = sl_lookup_nofollow(child);
-		else
-			rc = sl_rich_stat(child);
+		rc = sl_lookup_nofollow(child);
 	}
 
 	unmount_image(mnt);

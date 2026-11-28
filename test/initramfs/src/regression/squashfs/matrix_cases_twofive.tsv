@@ -1,6 +1,6 @@
 case_id	rows	image	sha256	size	driver_op	expected_errno
-cn01-001	N-01	twofive_basic.sqfs	0250740d5e5b2acb76203247b281ed72c50e3815b6d9792b284605702306030c	36864	rstat:/s_basic	0
-cn01-002	N-02	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	rstat:/s_basic	0
+cn01-001	N-01	twofive_basic.sqfs	0250740d5e5b2acb76203247b281ed72c50e3815b6d9792b284605702306030c	36864	rstat:/s_basic:nofollow	0
+cn01-002	N-02	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	rstat:/s_basic:nofollow	0
 cn01-003	N-03	twofive_basic.sqfs	0250740d5e5b2acb76203247b281ed72c50e3815b6d9792b284605702306030c	36864	rstat:/bd0	0
 cn01-004	N-04	twofive_basic.sqfs	0250740d5e5b2acb76203247b281ed72c50e3815b6d9792b284605702306030c	36864	rstat:/cd0	0
 cn01-005	N-05	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	rstat:/bd0	0
