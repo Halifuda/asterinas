@@ -524,8 +524,8 @@ impl SquashfsInode {
 }
 
 impl PageCacheBackend for SquashfsInode {
-    /// Caller: the page cache. Callee: SquashfsInode::record, InodeRecord::file,
-    /// RegInode::fragment_index, MetaIndex::position, BlockListCursor::new, StoredBlock::load.
+    /// Caller: the page cache. Callee: SquashfsInode::record, BlockListCursor::new,
+    /// RegInode::fragment_index, MetaIndex::position, InodeRecord::file, DataBlockDescriptor::load.
     fn read_page_async(
         &self,
         idx: usize,

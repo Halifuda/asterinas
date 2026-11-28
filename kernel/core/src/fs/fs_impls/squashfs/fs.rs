@@ -210,7 +210,7 @@ impl Squashfs {
         &self.metadata_cache
     }
 
-    /// Caller: read::block_list::StoredBlock::load. Callee: none.
+    /// Caller: read::block_list::DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn data_cache(&self) -> &DataCache {
         &self.data_cache
     }

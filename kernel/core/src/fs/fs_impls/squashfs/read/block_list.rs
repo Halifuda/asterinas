@@ -20,7 +20,7 @@
 //! size; every block must decode to exactly its expected length.
 //!
 //! A reader never takes a block's bytes from the image directly:
-//! [`StoredBlock::load`] takes the mount's hold on the block's decoded bytes from
+//! [`DataBlockDescriptor::load`] takes the mount's hold on the block's decoded bytes from
 //! the data cache, which reads and decodes a key once while its entry stays
 //! resident.
 //! A sparse block has no stored bytes, so it never reaches the cache and its pages
@@ -40,30 +40,30 @@ use super::{
 use crate::prelude::*;
 
 /// Produced by: BlockListCursor::next_block. Users: inode::read_page_async.
-pub(in squashfs) struct StoredBlock {
+pub(in squashfs) struct DataBlockDescriptor {
     data_block_start: ImageOffset,
     stored_len: usize,
     expected_len: usize,
     is_uncompressed: bool,
 }
 
-impl StoredBlock {
-    /// Caller: StoredBlock::load. Callee: none.
+impl DataBlockDescriptor {
+    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         self.data_block_start
     }
 
-    /// Caller: StoredBlock::load. Callee: none.
+    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn stored_len(&self) -> usize {
         self.stored_len
     }
 
-    /// Caller: StoredBlock::load. Callee: none.
+    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn expected_len(&self) -> usize {
         self.expected_len
     }
 
-    /// Caller: StoredBlock::load. Callee: none.
+    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
     }
@@ -134,7 +134,7 @@ impl<'a> BlockListCursor<'a> {
     }
 
     /// Caller: inode::read_page_async. Callee: BlockListEntry::decode.
-    pub(in squashfs) fn next_block(&mut self) -> Result<Option<StoredBlock>> {
+    pub(in squashfs) fn next_block(&mut self) -> Result<Option<DataBlockDescriptor>> {
         // Advance `data_block_position` by the stored length; the last entry uses
         // the record's derived length, every earlier one the block size.
         if self.blocks_left == 0 {
@@ -169,7 +169,7 @@ impl<'a> BlockListCursor<'a> {
             })?;
         self.blocks_left -= 1;
 
-        Ok(Some(StoredBlock {
+        Ok(Some(DataBlockDescriptor {
             data_block_start,
             stored_len,
             expected_len,

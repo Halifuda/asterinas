@@ -134,7 +134,7 @@ impl FragmentTable {
         image: &Image,
         cache: &MetadataCache,
         decompressor: &Decompressor,
-    ) -> Result<FragmentBlock> {
+    ) -> Result<FragmentBlockDescriptor> {
         if fragment_index >= self.count {
             return_errno_with_message!(
                 Errno::EIO,
@@ -163,7 +163,7 @@ impl FragmentTable {
         let entry = FragmentEntry::decode(entry_bytes)
             .ok_or_else(|| Error::with_message(Errno::EIO, "the fragment entry is invalid"))?;
 
-        Ok(FragmentBlock {
+        Ok(FragmentBlockDescriptor {
             block_position: entry.block_start(),
             stored_len: entry.stored_len(),
             is_uncompressed: entry.is_uncompressed(),
@@ -175,7 +175,7 @@ impl FragmentTable {
 ///
 /// The position is absolute in the image, and the stored length is not the decoded
 /// one: a fragment block decodes to at most the mount's block size.
-pub(in squashfs) struct FragmentBlock {
+pub(in squashfs) struct FragmentBlockDescriptor {
     /// Hold the absolute image position of the fragment block.
     block_position: ImageOffset,
     /// Hold the number of bytes the fragment block occupies on the image.
@@ -184,7 +184,7 @@ pub(in squashfs) struct FragmentBlock {
     is_uncompressed: bool,
 }
 
-impl FragmentBlock {
+impl FragmentBlockDescriptor {
     /// Load the block's decoded bytes into the mount's data cache.
     ///
     /// The whole fragment block is decompressed (or copied whole) and cached, and the

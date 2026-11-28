@@ -59,7 +59,7 @@
 //! return
 //!   ... side: readahead (page cache batch entry) has no caller today
 //!   ... side: decompressing straight into the page is not done
-//!   ... side: a fragment tail page goes FragmentTable::lookup, FragmentBlock::load,
+//!   ... side: a fragment tail page goes FragmentTable::lookup, FragmentBlockDescriptor::load,
 //!              then DataCache::fetch_fragment
 //!   ... side: a fragment file's full data blocks still read normally
 //! ```

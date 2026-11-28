@@ -68,7 +68,7 @@ pub(in squashfs) struct BlockKey {
 }
 
 impl BlockKey {
-    /// Caller: StoredBlock::load. Callee: none.
+    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
         debug_assert!(expected_len > 0, "every block states a length of its own");
         Self {
@@ -106,7 +106,7 @@ impl CachedBlock {
     }
 }
 
-/// Produced by: DataCache::fetch. Users: StoredBlock::load, inode::read_page_async.
+/// Produced by: DataCache::fetch. Users: DataBlockDescriptor::load, inode::read_page_async.
 pub(in squashfs) struct BlockHold<'a> {
     cache: &'a DataCache,
     block: Arc<CachedBlock>,
@@ -125,7 +125,7 @@ impl Drop for BlockHold<'_> {
     }
 }
 
-/// Owner: fs::Squashfs. Users: StoredBlock::load.
+/// Owner: fs::Squashfs. Users: DataBlockDescriptor::load.
 pub(in squashfs) struct DataCache {
     block_size: usize,
     inner: Mutex<CacheInner>,
@@ -199,7 +199,7 @@ impl DataCache {
         }
     }
 
-    /// Caller: StoredBlock::load. Callee: Image::read_exact_at, BlockKey::block_position,
+    /// Caller: DataBlockDescriptor::load. Callee: Image::read_exact_at, BlockKey::block_position,
     /// expected_len, CachedBlock::key, Decompressor::decompress.
     pub(in squashfs) fn fetch(
         &self,

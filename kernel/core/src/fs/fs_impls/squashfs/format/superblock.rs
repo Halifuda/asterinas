@@ -28,7 +28,7 @@ use ostd::mm::PAGE_SIZE;
 
 use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
 
-/// Users: Image, MetadataRef, StoredBlock, MetaEntry, IdTable.
+/// Users: Image, MetadataRef, DataBlockDescriptor, MetaEntry, IdTable.
 pub(in squashfs) type ImageOffset = u64;
 
 /// Users: read::xattr_id::XattrIdTable::load.
