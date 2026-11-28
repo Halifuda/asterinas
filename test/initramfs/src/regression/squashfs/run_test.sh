@@ -12,10 +12,24 @@ if [ -f matrix_cases_frag.tsv ]; then
 	./matrix_batch_frag || status=1
 fi
 
+# Slice-two and slice-2.5 matrices behave the same way: SKIP when their
+# images are absent, so older boots are unaffected.
+if [ -f matrix_cases_two.tsv ]; then
+	./matrix_batch_two || status=1
+fi
+
+if [ -f matrix_cases_twofive.tsv ]; then
+	./matrix_batch_twofive || status=1
+fi
+
 if [ -f matrix_cases.tsv ]; then
 	./matrix_batch || status=1
+elif [ -f matrix_cases_frag.tsv ] || [ -f matrix_cases_two.tsv ] || \
+	[ -f matrix_cases_twofive.tsv ]; then
+	# A later slice's boot only carries its own table.
+	:
 else
-	[ -f matrix_cases_frag.tsv ] || ./mount_smoke || status=1
+	./mount_smoke || status=1
 fi
 
 exit $status
