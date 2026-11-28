@@ -11,14 +11,15 @@
  *
  *   rstat:<path>                    stat plus st_rdev
  *   readlink:<path>:<buflen>        readlink with a bounded buffer
+ *   readlink:<path>:<buflen>:<E>    readlink expected to fail with errno E
  *   readlink_errno_many:<p1>:<p2>.. readlink each path (buflen 4096) and
  *                                   print its return value or errno
  *   lookup_nofollow:<path>          lstat the path (does not follow a link)
  *
  * readlink output is the number of bytes copied and the SHA-256 of exactly
- * those bytes, so a non-UTF-8 target is compared byte for byte (R-01 ruled
- * 2026-11-28, PROTOCOL section 5.22).  The host verifier compares the lines
- * against corpus/manifests/expectations_twofive.json.
+ * those bytes; a non-UTF-8 target is expected to fail with EILSEQ (PROTOCOL
+ * section 5.25).  The host verifier compares the lines against
+ * corpus/manifests/expectations_twofive.json.
  */
 
 #define main zero_corpus_main
@@ -63,7 +64,15 @@ static int sl_lookup_nofollow(const char *path)
 	return 0;
 }
 
-static int sl_readlink(const char *path, size_t buflen)
+static int twofive_errno(const char *name)
+{
+	/* The shared zero-driver table predates the 2.5 ruling; add EILSEQ here. */
+	if (strcmp(name, "EILSEQ") == 0)
+		return EILSEQ;
+	return errno_by_name(name);
+}
+
+static int sl_readlink(const char *path, size_t buflen, int want)
 {
 	char hex[65];
 	char *buf;
@@ -76,8 +85,12 @@ static int sl_readlink(const char *path, size_t buflen)
 		return 1;
 	got = readlink(path, buf, buflen);
 	if (got < 0) {
-		printf("readlink path=%s buflen=%zu rc=-1 errno=%d\n", path,
-		       buflen, errno);
+		if (want >= 0)
+			printf("readlink path=%s buflen=%zu rc=-1 errno=%d want=%d\n",
+			       path, buflen, errno, want);
+		else
+			printf("readlink path=%s buflen=%zu rc=-1 errno=%d\n",
+			       path, buflen, errno);
 		free(buf);
 		return 0;
 	}
@@ -167,12 +180,13 @@ int twofive_corpus_main(int argc, char **argv)
 			rc |= sl_readlink_errno_many(child);
 		}
 	} else if (strcmp(parts[0], "readlink") == 0) {
-		if (nparts != 3) {
+		if (nparts != 3 && nparts != 4) {
 			unmount_image(mnt);
 			return 2;
 		}
 		path_join(child, mnt, parts[1]);
-		rc = sl_readlink(child, (size_t)strtoull(parts[2], NULL, 0));
+		rc = sl_readlink(child, (size_t)strtoull(parts[2], NULL, 0),
+				 nparts == 4 ? twofive_errno(parts[3]) : -1);
 	} else {
 		if (nparts != 2) {
 			unmount_image(mnt);
