@@ -537,6 +537,45 @@ impl InodeRecord {
         Ok(target)
     }
 
+    /// Returns the inode's xattr index, or `None` when the inode states none.
+    ///
+    /// A stated `0xffff_ffff` is the image's no-attribute marker and becomes `None`.
+    /// A basic body states no index; an extended body states one in its fixed part,
+    /// except an extended symbolic link, whose index follows the target bytes and so
+    /// is read after skipping the target length.
+    pub(in squashfs) fn xattr_index(
+        &self,
+        image: &Image,
+        metadata_cache: &MetadataCache,
+        decompressor: &Decompressor,
+    ) -> Result<Option<u32>> {
+        let index = match &self.body {
+            InodeBody::File { .. }
+            | InodeBody::Dir { .. }
+            | InodeBody::Symlink { .. }
+            | InodeBody::Device { .. }
+            | InodeBody::Ipc { .. } => None,
+            InodeBody::ExtendedFile { lreg_inode, .. } => Some(lreg_inode.xattr_index()),
+            InodeBody::ExtendedDir { ldir_inode, .. } => Some(ldir_inode.xattr_index()),
+            InodeBody::ExtendedDevice { inode } => Some(inode.xattr_index()),
+            InodeBody::ExtendedIpc { inode } => Some(inode.xattr_index()),
+            InodeBody::ExtendedSymlink {
+                inode,
+                target_position,
+            } => {
+                let mut reader =
+                    MetadataReader::new(image, metadata_cache, decompressor, *target_position);
+                let mut target = vec![0u8; inode.symlink_size() as usize];
+                reader.read_exact(&mut target)?;
+                let mut index_bytes = [0u8; size_of::<u32>()];
+                reader.read_exact(&mut index_bytes)?;
+                Some(u32::from_le_bytes(index_bytes))
+            }
+        };
+
+        Ok(index.filter(|index| *index != u32::MAX))
+    }
+
     /// Caller: SquashfsInode::type_impl. Callee: InodeHeader::inode_type.
     pub(in squashfs) fn kind(&self) -> InodeKind {
         InodeKind::from_inode_type(self.header.inode_type())

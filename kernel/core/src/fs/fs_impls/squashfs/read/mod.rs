@@ -77,6 +77,7 @@
 //!        v
 //!   metadata stream      a ref plus bytes crossing block boundaries
 //!        |  InodeRecord, DirCursor, BlockListCursor, IdTable, XattrIdTable
+//!        |  XattrGroupReader
 //!        v
 //!   validated value      record, entry, data block, or id
 //!        |  super::impl_for_vfs
@@ -105,6 +106,7 @@
 //! | `meta_index` | The index of a large file's block list, which shortens the walk to one block |
 //! | `metadata` | Metadata refs and reads that cross block boundaries |
 //! | `metadata_cache` | The cache of decompressed metadata blocks |
+//! | `xattr` | Walking one inode's attribute group for a listing or a value |
 //! | `xattr_id` | The xattr id table that names an inode's group of attributes |
 //!
 //! The dependency direction inside the layer is one way.
@@ -118,6 +120,8 @@
 //! image in `image`.
 //! `xattr_id` is built on `metadata`, `metadata_cache`, the xattr records in `format`,
 //! and the opened image in `image`.
+//! `xattr` is built on `metadata`, `metadata_cache`, `decompress`, the group facts in
+//! `xattr_id`, the xattr records in `format`, and the opened image in `image`.
 //! Both caches are built on `decompress` and the opened image in `image`,
 //! and `meta_index` is built on `metadata`, the block list entries in `format`,
 //! and the opened image in `image`.
@@ -139,4 +143,5 @@ pub(in squashfs) mod inode_record;
 pub(in squashfs) mod meta_index;
 pub(in squashfs) mod metadata;
 pub(in squashfs) mod metadata_cache;
+pub(in squashfs) mod xattr;
 pub(in squashfs) mod xattr_id;

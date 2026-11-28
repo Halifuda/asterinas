@@ -79,6 +79,7 @@ use super::{
         inode_record::{DirBody, InodeBody, InodeRecord},
         meta_index::BlockListStart,
         metadata::{MetadataReader, MetadataRef},
+        xattr::{XattrGroupReader, XattrVisibility},
     },
 };
 use crate::{
@@ -88,6 +89,7 @@ use crate::{
         vfs::{
             file_system::FileSystem,
             inode::{Extension, Inode, Metadata, SymbolicLink},
+            xattr::{XattrName, XattrNamespace},
         },
     },
     prelude::*,
@@ -179,11 +181,12 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::metadata via impl_for_vfs. Callee: InodeRecord::header, IdTable::value.
+    /// Caller: Inode::metadata via impl_for_vfs. Callee: InodeRecord::header, IdTable::value,
+    /// InodeRecord::xattr_index, XattrIdTable::lookup.
     pub(in squashfs) fn metadata_impl(&self) -> Result<Metadata> {
         let fs = self.mount();
         let size = self.size_impl();
-        let (nr_hard_links, nr_sectors_allocated, self_dev_id) = match self.record().body() {
+        let (nr_hard_links, mut nr_sectors_allocated, self_dev_id) = match self.record().body() {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
                 let file = self.record().file();
                 (file.nlink() as usize, file.nr_sectors_allocated(), None)
@@ -206,6 +209,22 @@ impl SquashfsInode {
             InodeBody::Ipc { inode } => (inode.nlink() as usize, 0, None),
             InodeBody::ExtendedIpc { inode } => (inode.nlink() as usize, 0, None),
         };
+
+        if let Some(xattr_table) = fs.xattrs()
+            && let Some(xattr_index) =
+                self.record()
+                    .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
+        {
+            let group = xattr_table.lookup(
+                xattr_index,
+                fs.image(),
+                fs.metadata_cache(),
+                fs.decompressor(),
+            )?;
+            // The stored length is 32-bit unsigned, so a stated zero wraps to 2^23 sectors.
+            let xattr_sectors = ((group.stored_xattr_len().wrapping_sub(1) >> 9) + 1) as usize;
+            nr_sectors_allocated += xattr_sectors;
+        }
 
         Ok(Metadata {
             ino: self.ino_impl(),
@@ -327,7 +346,7 @@ impl SquashfsInode {
     }
 
     /// Caller: Inode::lookup via impl_for_vfs. Callee: DirCursor::new, next_entry,
-    /// InodeRecord::read, InodeCache::lookup, insert, MetadataRef::from_inode_ref.
+    /// InodeRecord::read, xattr_index, XattrIdTable::lookup, InodeCache::insert.
     pub(in squashfs) fn lookup_impl(&self, name: &str) -> Result<Arc<dyn Inode>> {
         if !self.type_impl().is_directory() {
             return_errno_with_message!(Errno::ENOTDIR, "a file has no children");
@@ -400,6 +419,19 @@ impl SquashfsInode {
                 fs.metadata_cache(),
                 fs.decompressor(),
             )?;
+            // A bad xattr index makes the inode unusable here, as it does in stat and
+            // the xattr paths, so a lookup by name fails with the same error.
+            if let Some(xattr_table) = fs.xattrs()
+                && let Some(xattr_index) =
+                    record.xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
+            {
+                let _ = xattr_table.lookup(
+                    xattr_index,
+                    fs.image(),
+                    fs.metadata_cache(),
+                    fs.decompressor(),
+                )?;
+            }
             let inode_number = record.inode_number();
             let fs_weak = Arc::downgrade(&fs);
             let inode = Arc::new_cyclic(|self_weak| {
@@ -539,6 +571,112 @@ impl SquashfsInode {
             .map_err(|_| Error::with_message(Errno::EILSEQ, "the symlink target is not UTF-8"))?;
 
         Ok(SymbolicLink::Plain(target))
+    }
+
+    /// Returns one extended attribute's value, or its length when the writer is empty.
+    ///
+    /// `XattrNamespace::System` fails with `EOPNOTSUPP` first, before the table's
+    /// existence, the inode type, and the xattr index are checked: the image has no
+    /// handler for that prefix, and Linux reaches the same code at its handler lookup.
+    /// A mount without an xattr table, an inode without an index, and a name absent
+    /// from the group all fail with `ENODATA`.
+    pub(in squashfs) fn get_xattr_impl(
+        &self,
+        name: XattrName,
+        value_writer: &mut VmWriter,
+    ) -> Result<usize> {
+        // `system.*` has no handler in the image; refuse it before any table or index check.
+        if name.namespace() == XattrNamespace::System {
+            return_errno_with_message!(
+                Errno::EOPNOTSUPP,
+                "the image has no handler for system xattrs"
+            );
+        }
+
+        let fs = self.mount();
+        let Some(xattr_table) = fs.xattrs() else {
+            return_errno_with_message!(Errno::ENODATA, "the mount has no xattr table");
+        };
+        let Some(xattr_index) =
+            self.record()
+                .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
+        else {
+            return_errno_with_message!(Errno::ENODATA, "the inode states no xattr index");
+        };
+
+        let group = xattr_table.lookup(
+            xattr_index,
+            fs.image(),
+            fs.metadata_cache(),
+            fs.decompressor(),
+        )?;
+        let reader =
+            XattrGroupReader::new(group, fs.image(), fs.metadata_cache(), fs.decompressor());
+        reader.get(name.full_name(), value_writer)
+    }
+
+    /// Lists the attributes visible in `namespace`, or their total length when the writer is empty.
+    ///
+    /// Basic regular files, devices, fifos, and sockets list nothing; the types whose
+    /// VFS operations carry a list handler fail with `EOPNOTSUPP` when the mount has no
+    /// xattr table, and otherwise list the group their xattr index names.
+    /// `User` hides `trusted.*` while `Trusted` shows all three prefixes; the other two
+    /// namespaces do not reach a listing.
+    pub(in squashfs) fn list_xattr_impl(
+        &self,
+        namespace: XattrNamespace,
+        list_writer: &mut VmWriter,
+    ) -> Result<usize> {
+        let visibility = match namespace {
+            XattrNamespace::User => XattrVisibility::User,
+            XattrNamespace::Trusted => XattrVisibility::Trusted,
+            XattrNamespace::System | XattrNamespace::Security => {
+                debug_assert!(
+                    false,
+                    "the VFS lists only the user or the trusted namespace"
+                );
+                return Ok(0);
+            }
+        };
+
+        match self.record().kind() {
+            InodeKind::File
+            | InodeKind::BlockDevice
+            | InodeKind::CharDevice
+            | InodeKind::Fifo
+            | InodeKind::Socket => return Ok(0),
+            _ => {}
+        }
+
+        let fs = self.mount();
+        let Some(xattr_table) = fs.xattrs() else {
+            return_errno_with_message!(Errno::EOPNOTSUPP, "the image has no xattr table");
+        };
+        let Some(xattr_index) =
+            self.record()
+                .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
+        else {
+            return Ok(0);
+        };
+
+        let group = xattr_table.lookup(
+            xattr_index,
+            fs.image(),
+            fs.metadata_cache(),
+            fs.decompressor(),
+        )?;
+        XattrGroupReader::new(group, fs.image(), fs.metadata_cache(), fs.decompressor())
+            .list(visibility, list_writer)
+    }
+
+    /// Refuses to set an extended attribute on the read-only mount.
+    pub(in squashfs) fn set_xattr_impl(&self) -> Result<()> {
+        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+    }
+
+    /// Refuses to remove an extended attribute from the read-only mount.
+    pub(in squashfs) fn remove_xattr_impl(&self) -> Result<()> {
+        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
     /// Caller: FileOps::write_at via impl_for_vfs. Callee: none.

@@ -20,8 +20,8 @@
 //! [`XattrRef`] is that shape in the image's own terms; `XattrRef::decode` delegates to
 //! `TableRefEncoding`, which is the only place the 48-bit offset is separated from the
 //! 16-bit in-block offset.
-//! An out-of-line value's reader will decode this type and resolve it against the
-//! data area's position the same way; no such reader exists yet.
+//! An out-of-line value's reader decodes this type and resolves it against the
+//! data area's position the same way.
 //! Resolving a reference against the data area's position belongs to the reader, so
 //! this layer never depends on the read layer.
 //! The id entry holds a reference, so it decodes field by field and carries no
@@ -33,10 +33,10 @@
 //! name or value that runs past the metadata chain become I/O errors there, while an
 //! unknown prefix or a reserved type bit makes the entry ignored rather than invalid.
 
-#![expect(unused_variables, reason = "every body here is still `todo!()`")]
 #![short_vis_path::add(squashfs)]
 
 use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
+use crate::prelude::Pod;
 
 /// Users: XattrEntryHeader::prefix.
 const XATTR_PREFIX_MASK: u16 = 0x00ff;
@@ -47,8 +47,8 @@ const XATTR_OUT_OF_LINE_BIT: u16 = 1 << 8;
 /// Users: XattrEntryHeader::prefix_name.
 const XATTR_USER_PREFIX: &str = "user.";
 
-/// Users: XattrEntryHeader::prefix_name.
-const XATTR_TRUSTED_PREFIX: &str = "trusted.";
+/// Users: XattrEntryHeader::prefix_name, read::xattr::XattrGroupReader::list.
+pub(in squashfs) const XATTR_TRUSTED_PREFIX: &str = "trusted.";
 
 /// Users: XattrEntryHeader::prefix_name.
 const XATTR_SECURITY_PREFIX: &str = "security.";
@@ -66,9 +66,21 @@ impl XattrRef {
     /// Users: XattrIdEntry::decode.
     pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
 
+    /// Users: the tiling assertion below.
+    const IN_BLOCK_OFFSET_BITS: u32 = 8 * TableRefEncoding::IN_BLOCK_OFFSET_WIDTH as u32;
+
+    /// Users: XattrRef::decode, the tiling assertion below.
+    const TABLE_OFFSET_BITS: u32 = 8 * TableRefEncoding::TABLE_OFFSET_WIDTH as u32;
+
+    /// Users: XattrRef::decode.
+    const TABLE_OFFSET_LIMIT: u64 = 1u64 << Self::TABLE_OFFSET_BITS;
+
     /// Caller: XattrIdEntry::decode. Callee: TableRefEncoding::decode.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let encoding = TableRefEncoding::decode(bytes)?;
+        if encoding.table_offset() >= Self::TABLE_OFFSET_LIMIT {
+            return None;
+        }
         Some(Self {
             xattr_table_offset: encoding.table_offset(),
             in_block_offset: encoding.in_block_offset(),
@@ -77,14 +89,21 @@ impl XattrRef {
 
     /// Caller: MetadataRef::from_xattr_ref. Callee: none.
     pub(in squashfs) fn xattr_table_offset(&self) -> u64 {
-        todo!()
+        self.xattr_table_offset
     }
 
     /// Caller: MetadataRef::from_xattr_ref. Callee: none.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        todo!()
+        self.in_block_offset
     }
 }
+
+// Tiling: the two fields are the whole reference, sixteen bits and forty-eight bits.
+const _: () = {
+    assert!(XattrRef::IN_BLOCK_OFFSET_BITS == 16);
+    assert!(XattrRef::TABLE_OFFSET_BITS == 48);
+    assert!(XattrRef::IN_BLOCK_OFFSET_BITS + XattrRef::TABLE_OFFSET_BITS == 64);
+};
 
 /// Produced by: XattrIdTableHeader::decode. Users: read::xattr_id::XattrIdTable::load.
 #[repr(C)]
@@ -104,17 +123,24 @@ impl XattrIdTableHeader {
 
     /// Caller: read::xattr_id::XattrIdTable::load. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        let header = Self::from_bytes(bytes);
+        if header.xattr_ids == 0 {
+            return None;
+        }
+        Some(header)
     }
 
     /// Caller: read::xattr_id::XattrIdTable::load. Callee: none.
     pub(in squashfs) fn xattr_table_start(&self) -> ImageOffset {
-        todo!()
+        self.xattr_table_start
     }
 
     /// Caller: read::xattr_id::XattrIdTable::load. Callee: none.
     pub(in squashfs) fn xattr_ids(&self) -> u32 {
-        todo!()
+        self.xattr_ids
     }
 }
 
@@ -135,26 +161,74 @@ impl XattrIdEntry {
     /// Users: read::xattr_id::XattrIdTable::load, lookup.
     pub(in squashfs) const SIZE: usize = 16;
 
+    /// Start the reference at the entry's first byte.
+    const XATTR_POS: usize = 0;
+    /// Give the reference its eight bytes.
+    const XATTR_WIDTH: usize = XattrRef::SIZE;
+    /// Start the entry count right after the reference.
+    const ENTRY_COUNT_POS: usize = 8;
+    /// Give the entry count four bytes.
+    const ENTRY_COUNT_WIDTH: usize = 4;
+    /// Start the stored byte count right after the entry count.
+    const STORED_XATTR_LEN_POS: usize = 12;
+    /// Give the stored byte count four bytes.
+    const STORED_XATTR_LEN_WIDTH: usize = 4;
+
     /// Caller: read::xattr_id::XattrIdTable::lookup. Callee: XattrRef::decode.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+
+        let xattr = XattrRef::decode(&bytes[Self::XATTR_POS..Self::XATTR_POS + Self::XATTR_WIDTH])?;
+        let entry_count = u32::from_le_bytes(
+            bytes[Self::ENTRY_COUNT_POS..Self::ENTRY_COUNT_POS + Self::ENTRY_COUNT_WIDTH]
+                .try_into()
+                .expect("the entry count is four bytes"),
+        );
+        let stored_xattr_len = u32::from_le_bytes(
+            bytes[Self::STORED_XATTR_LEN_POS
+                ..Self::STORED_XATTR_LEN_POS + Self::STORED_XATTR_LEN_WIDTH]
+                .try_into()
+                .expect("the stored length is four bytes"),
+        );
+
+        Some(Self {
+            xattr,
+            entry_count,
+            stored_xattr_len,
+        })
     }
 
     /// Caller: read::xattr_id::XattrIdTable::lookup. Callee: none.
     pub(in squashfs) fn xattr(&self) -> &XattrRef {
-        todo!()
+        &self.xattr
     }
 
     /// Caller: read::xattr_id::XattrIdTable::lookup. Callee: none.
     pub(in squashfs) fn entry_count(&self) -> u32 {
-        todo!()
+        self.entry_count
     }
 
     /// Caller: read::xattr_id::XattrIdTable::lookup. Callee: none.
     pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
-        todo!()
+        self.stored_xattr_len
     }
 }
+
+// Tiling: the entry's fields start where the previous one ends and fill the sixteen bytes.
+const _: () = {
+    assert!(XattrIdEntry::XATTR_POS == 0);
+    assert!(XattrIdEntry::XATTR_POS + XattrIdEntry::XATTR_WIDTH == XattrIdEntry::ENTRY_COUNT_POS);
+    assert!(
+        XattrIdEntry::ENTRY_COUNT_POS + XattrIdEntry::ENTRY_COUNT_WIDTH
+            == XattrIdEntry::STORED_XATTR_LEN_POS
+    );
+    assert!(
+        XattrIdEntry::STORED_XATTR_LEN_POS + XattrIdEntry::STORED_XATTR_LEN_WIDTH
+            == XattrIdEntry::SIZE
+    );
+};
 
 /// Produced by: XattrEntryHeader::decode. Users: none.
 #[repr(C)]
@@ -172,32 +246,40 @@ impl XattrEntryHeader {
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: XattrEntryHeader::prefix_name. Callee: none.
     fn prefix(&self) -> u8 {
-        todo!()
+        (self.xattr_type & XATTR_PREFIX_MASK) as u8
     }
 
     /// Caller: none. Callee: XattrEntryHeader::prefix.
     pub(in squashfs) fn prefix_name(&self) -> Option<&'static str> {
-        todo!()
+        match self.prefix() {
+            0 => Some(XATTR_USER_PREFIX),
+            1 => Some(XATTR_TRUSTED_PREFIX),
+            2 => Some(XATTR_SECURITY_PREFIX),
+            _ => None,
+        }
     }
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn is_out_of_line(&self) -> bool {
-        todo!()
+        self.xattr_type & XATTR_OUT_OF_LINE_BIT != 0
     }
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn has_reserved_bits(&self) -> bool {
-        todo!()
+        self.xattr_type & !(XATTR_PREFIX_MASK | XATTR_OUT_OF_LINE_BIT) != 0
     }
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn stored_name_len(&self) -> usize {
-        todo!()
+        usize::from(self.stored_name_len)
     }
 }
 
@@ -217,12 +299,15 @@ impl XattrValueHeader {
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        todo!()
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
     }
 
     /// Caller: none. Callee: none.
     pub(in squashfs) fn stored_value_len(&self) -> usize {
-        todo!()
+        self.stored_value_len as usize
     }
 }
 

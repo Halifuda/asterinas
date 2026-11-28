@@ -9,7 +9,8 @@
 //! the bounded cache of decompressed data and fragment blocks,
 //! the index of large files' block lists,
 //! the id table loaded at mount, the fragment table loaded at mount when the image
-//! states fragments, the inode cache that keeps one inode per record,
+//! states fragments, the xattr id table loaded at mount when the image states one,
+//! the inode cache that keeps one inode per record,
 //! and the root inode's record read while validating the image.
 //!
 //! The value is also the whole of the filesystem's ownership.
@@ -54,6 +55,10 @@
 //!   |        +- 8-byte index entries: the absolute position of each entry block
 //!   |        ... side: entry blocks are read on demand
 //!   |
+//!   +-> XattrIdTable::load(image)    <-- absent when the image states no table
+//!   |        +- 16-byte header + 8-byte index entries: length / order / gap checks
+//!   |        ... side: id entry blocks are read on demand
+//!   |
 //!   +-> InodeRecord::read(root)      <-- resolves the root ref, proves it readable
 //!            +- MetadataReader -> MetadataCache (decompress on demand)
 //!   |
@@ -68,7 +73,7 @@
 //!   |
 //!   v
 //! mount complete
-//!   ... side: xattr / export tables are not read at mount
+//!   ... side: the export table is not read at mount
 //!   ... side: directory content and data blocks stay lazy
 //! ```
 //!
@@ -100,6 +105,7 @@ use super::{
         meta_index::MetaIndex,
         metadata::{MetadataReader, MetadataRef},
         metadata_cache::MetadataCache,
+        xattr_id::XattrIdTable,
     },
 };
 use crate::{
@@ -121,6 +127,7 @@ pub(in squashfs) struct Squashfs {
     meta_index: MetaIndex,
     ids: IdTable,
     fragments: FragmentTable,
+    xattrs: Option<XattrIdTable>,
     root: InodeRecord,
     inode_cache: InodeCache,
     fs_event_stats: FsEventSubscriberStats,
@@ -129,7 +136,7 @@ pub(in squashfs) struct Squashfs {
 
 impl Squashfs {
     /// Caller: SquashfsType::create. Callee: Image::open, Decompressor::new, MetadataCache::new,
-    /// DataCache::new, InodeCache::new, InodeRecord::read, MetadataRef::from_inode_ref.
+    /// DataCache::new, InodeCache::new, InodeRecord::read, XattrIdTable::load.
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
         let device_id = device.id();
         let image = Image::open(device)?;
@@ -145,6 +152,7 @@ impl Squashfs {
         let meta_index = MetaIndex::new(image.super_block().inode_table_start());
         let ids = IdTable::load(&image)?;
         let fragments = FragmentTable::load(&image)?;
+        let xattrs = XattrIdTable::load(&image)?;
 
         let root_ref = MetadataRef::from_inode_ref(
             image.super_block().root_inode(),
@@ -181,6 +189,7 @@ impl Squashfs {
             meta_index,
             ids,
             fragments,
+            xattrs,
             root,
             inode_cache: InodeCache::new(),
             fs_event_stats: FsEventSubscriberStats::new(),
@@ -228,6 +237,11 @@ impl Squashfs {
     /// Return the mount's fragment table.
     pub(in squashfs) fn fragments(&self) -> &FragmentTable {
         &self.fragments
+    }
+
+    /// Returns the mount's xattr id table, or `None` when the image states none.
+    pub(in squashfs) fn xattrs(&self) -> Option<&XattrIdTable> {
+        self.xattrs.as_ref()
     }
 
     /// Caller: SquashfsInode::lookup_impl, Squashfs::root_inode_impl. Callee: none.

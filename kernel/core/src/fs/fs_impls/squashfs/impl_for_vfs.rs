@@ -21,6 +21,7 @@ use crate::{
             file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock},
             inode::{Extension, FileOps, Inode, Metadata, SymbolicLink},
             path::Dentry,
+            xattr::{XattrName, XattrNamespace, XattrSetFlags},
         },
     },
     prelude::*,
@@ -157,6 +158,28 @@ impl Inode for SquashfsInode {
 
     fn read_link(&self) -> Result<SymbolicLink> {
         self.read_link_impl()
+    }
+
+    fn set_xattr(
+        &self,
+        _self_dentry: &Dentry,
+        _name: XattrName,
+        _value_reader: &mut VmReader,
+        _flags: XattrSetFlags,
+    ) -> Result<()> {
+        self.set_xattr_impl()
+    }
+
+    fn get_xattr(&self, name: XattrName, value_writer: &mut VmWriter) -> Result<usize> {
+        self.get_xattr_impl(name, value_writer)
+    }
+
+    fn list_xattr(&self, namespace: XattrNamespace, list_writer: &mut VmWriter) -> Result<usize> {
+        self.list_xattr_impl(namespace, list_writer)
+    }
+
+    fn remove_xattr(&self, _self_dentry: &Dentry, _name: XattrName) -> Result<()> {
+        self.remove_xattr_impl()
     }
 
     fn extension(&self) -> &Extension {
