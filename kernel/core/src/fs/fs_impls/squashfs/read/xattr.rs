@@ -114,7 +114,7 @@ use crate::prelude::*;
 /// Users: XattrGroupReader::get.
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
-/// Skips stored bytes in 512-byte chunks, so an image-stated length never sizes an
+/// Skip stored bytes in 512-byte chunks, so an image-stated length never sizes an
 /// allocation.
 fn skip_stored_bytes(reader: &mut MetadataReader<'_>, len: usize) -> Result<()> {
     let mut chunk = [0u8; 512];
@@ -127,7 +127,7 @@ fn skip_stored_bytes(reader: &mut MetadataReader<'_>, len: usize) -> Result<()> 
     Ok(())
 }
 
-/// Copies stored bytes to the writer in 512-byte chunks.
+/// Copy stored bytes to the writer in 512-byte chunks.
 fn write_stored_bytes(
     reader: &mut MetadataReader<'_>,
     writer: &mut VmWriter,

@@ -66,10 +66,10 @@ impl XattrRef {
     /// Users: XattrIdEntry::decode.
     pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
 
-    /// Counts the bits the reference spends on the in-block offset.
+    /// Count the bits the reference spends on the in-block offset.
     const IN_BLOCK_OFFSET_BITS: u32 = 8 * TableRefEncoding::IN_BLOCK_OFFSET_WIDTH as u32;
 
-    /// Counts the bits the reference spends on the table offset.
+    /// Count the bits the reference spends on the table offset.
     const TABLE_OFFSET_BITS: u32 = 8 * TableRefEncoding::TABLE_OFFSET_WIDTH as u32;
 
     /// Caller: XattrIdEntry::decode. Callee: TableRefEncoding::decode.
