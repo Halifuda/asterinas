@@ -45,7 +45,7 @@ impl TableRefEncoding {
                 .expect("the reference width is checked"),
         );
         Some(Self {
-            table_offset: value >> (8 * Self::TABLE_OFFSET_WIDTH),
+            table_offset: value >> (8 * Self::IN_BLOCK_OFFSET_WIDTH),
             in_block_offset: (value & Self::IN_BLOCK_OFFSET_MASK) as u16,
         })
     }
