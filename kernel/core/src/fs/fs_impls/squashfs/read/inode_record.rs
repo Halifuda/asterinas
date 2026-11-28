@@ -11,8 +11,8 @@
 //! reads the 16-byte header every inode has,
 //! and then reads the body the header's type word selects.
 //! The body's width is what decides where the record's variable-length tail,
-//! the block list of a regular file or the index array of an extended directory,
-//! begins; nothing separates them on the image.
+//! the block list of a regular file, the index array of an extended directory,
+//! or a symbolic link's target bytes, begins; nothing separates them on the image.
 //!
 //! Reading a record is also the first place an inode is checked against the mount:
 //! the id indexes it carries have to fit the id table the mount loaded,
@@ -24,7 +24,10 @@
 
 use super::{
     super::format::{
-        inode::{DirInode, InodeHeader, InodeKind, LDirInode, LRegInode, RegInode},
+        inode::{
+            DeviceInode, DirInode, InodeHeader, InodeKind, IpcInode, LDeviceInode, LDirInode,
+            LIpcInode, LRegInode, RegInode, SymlinkInode,
+        },
         superblock::{ImageOffset, SuperBlock},
     },
     decompress::Decompressor,
@@ -66,6 +69,40 @@ pub(in squashfs) enum InodeBody {
         ldir_inode: LDirInode,
         /// Hold the position of the first index entry.
         index_position: MetadataRef,
+    },
+    /// Hold a symbolic link's fixed body and where its target bytes begin.
+    Symlink {
+        /// Hold the symlink body.
+        inode: SymlinkInode,
+        /// Hold the position of the first target byte.
+        target_position: MetadataRef,
+    },
+    /// Hold an extended symbolic link's fixed body and where its target bytes begin.
+    ExtendedSymlink {
+        /// Hold the symlink body.
+        inode: SymlinkInode,
+        /// Hold the position of the first target byte.
+        target_position: MetadataRef,
+    },
+    /// Hold a block or character device's body.
+    Device {
+        /// Hold the device body.
+        inode: DeviceInode,
+    },
+    /// Hold an extended block or character device's body.
+    ExtendedDevice {
+        /// Hold the extended device body.
+        inode: LDeviceInode,
+    },
+    /// Hold a FIFO or socket's body.
+    Ipc {
+        /// Hold the IPC body.
+        inode: IpcInode,
+    },
+    /// Hold an extended FIFO or socket's body.
+    ExtendedIpc {
+        /// Hold the extended IPC body.
+        inode: LIpcInode,
     },
 }
 
@@ -227,7 +264,8 @@ pub(in squashfs) struct InodeRecord {
 impl InodeRecord {
     /// Caller: fs::Squashfs::open, SquashfsInode::lookup_impl. Callee: InodeHeader::decode,
     /// RegInode::decode, LRegInode::decode, DirInode::decode, LDirInode::decode,
-    /// InodeKind::from_inode_type.
+    /// SymlinkInode::decode, DeviceInode::decode, LDeviceInode::decode, IpcInode::decode,
+    /// LIpcInode::decode, InodeKind::from_inode_type.
     pub(in squashfs) fn read(
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
@@ -292,11 +330,57 @@ impl InodeRecord {
                     index_position: reader.position(),
                 }
             }
-            _ => {
-                return_errno_with_message!(
-                    Errno::EINVAL,
-                    "the inode type is not read by this mount"
-                );
+            InodeKind::Symlink | InodeKind::ExtendedSymlink => {
+                let mut body_bytes = vec![0u8; SymlinkInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let inode =
+                    SymlinkInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                if inode.symlink_size() as usize > PAGE_SIZE {
+                    return_errno_with_message!(
+                        Errno::EINVAL,
+                        "the symlink target is longer than a page"
+                    );
+                }
+                let target_position = reader.position();
+                if kind == InodeKind::ExtendedSymlink {
+                    InodeBody::ExtendedSymlink {
+                        inode,
+                        target_position,
+                    }
+                } else {
+                    InodeBody::Symlink {
+                        inode,
+                        target_position,
+                    }
+                }
+            }
+            InodeKind::BlockDevice | InodeKind::CharDevice => {
+                let mut body_bytes = vec![0u8; DeviceInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let inode =
+                    DeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::Device { inode }
+            }
+            InodeKind::ExtendedBlockDevice | InodeKind::ExtendedCharDevice => {
+                let mut body_bytes = vec![0u8; LDeviceInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let inode =
+                    LDeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::ExtendedDevice { inode }
+            }
+            InodeKind::Fifo | InodeKind::Socket => {
+                let mut body_bytes = vec![0u8; IpcInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let inode =
+                    IpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::Ipc { inode }
+            }
+            InodeKind::ExtendedFifo | InodeKind::ExtendedSocket => {
+                let mut body_bytes = vec![0u8; LIpcInode::SIZE];
+                reader.read_exact(&mut body_bytes)?;
+                let inode =
+                    LIpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                InodeBody::ExtendedIpc { inode }
             }
         };
 
@@ -317,7 +401,14 @@ impl InodeRecord {
         decompressor: &Decompressor,
     ) -> Result<()> {
         let file = match &self.body {
-            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => return Ok(()),
+            InodeBody::Dir { .. }
+            | InodeBody::ExtendedDir { .. }
+            | InodeBody::Symlink { .. }
+            | InodeBody::ExtendedSymlink { .. }
+            | InodeBody::Device { .. }
+            | InodeBody::ExtendedDevice { .. }
+            | InodeBody::Ipc { .. }
+            | InodeBody::ExtendedIpc { .. } => return Ok(()),
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => self.file(),
         };
         if file.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
@@ -374,7 +465,14 @@ impl InodeRecord {
                 inode: lreg_inode,
                 block_list_position: *block_list_position,
             }),
-            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => None,
+            InodeBody::Dir { .. }
+            | InodeBody::ExtendedDir { .. }
+            | InodeBody::Symlink { .. }
+            | InodeBody::ExtendedSymlink { .. }
+            | InodeBody::Device { .. }
+            | InodeBody::ExtendedDevice { .. }
+            | InodeBody::Ipc { .. }
+            | InodeBody::ExtendedIpc { .. } => None,
         };
 
         file.expect("a directory inode has no file body")
@@ -391,10 +489,49 @@ impl InodeRecord {
                 inode: ldir_inode,
                 index_position: *index_position,
             }),
-            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => None,
+            InodeBody::File { .. }
+            | InodeBody::ExtendedFile { .. }
+            | InodeBody::Symlink { .. }
+            | InodeBody::ExtendedSymlink { .. }
+            | InodeBody::Device { .. }
+            | InodeBody::ExtendedDevice { .. }
+            | InodeBody::Ipc { .. }
+            | InodeBody::ExtendedIpc { .. } => None,
         };
 
         dir.expect("a file inode has no directory body")
+    }
+
+    /// Returns a symbolic link's body and the position of its first target byte.
+    pub(in squashfs) fn symlink(&self) -> (&SymlinkInode, MetadataRef) {
+        let symlink = match &self.body {
+            InodeBody::Symlink {
+                inode,
+                target_position,
+            }
+            | InodeBody::ExtendedSymlink {
+                inode,
+                target_position,
+            } => Some((inode, *target_position)),
+            _ => None,
+        };
+
+        symlink.expect("a non-symlink inode has no target")
+    }
+
+    /// Reads the symbolic link's target bytes from the image.
+    pub(in squashfs) fn symlink_target(
+        &self,
+        image: &Image,
+        metadata_cache: &MetadataCache,
+        decompressor: &Decompressor,
+    ) -> Result<Vec<u8>> {
+        let (inode, target_position) = self.symlink();
+        let mut reader = MetadataReader::new(image, metadata_cache, decompressor, target_position);
+        let mut target = vec![0u8; inode.symlink_size() as usize];
+        reader.read_exact(&mut target)?;
+
+        Ok(target)
     }
 
     /// Caller: SquashfsInode::type_impl. Callee: InodeHeader::inode_type.

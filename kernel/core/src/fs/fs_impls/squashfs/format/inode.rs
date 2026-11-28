@@ -13,12 +13,13 @@
 //! assembling a record out of the metadata stream,
 //! and checking it against the mount,
 //! happens in the readers built on these bytes.
-//! This layer decodes the four bodies that a mount, a directory listing,
-//! and a file read need:
-//! the basic and the extended bodies of a directory and of a regular file.
-//! The special bodies arrive with the readers that need them;
-//! their type words are named here,
-//! so an unknown word can be told apart from a known one.
+//! This layer decodes the fixed-width bodies a mount needs:
+//! the basic and the extended bodies of a directory and of a regular file,
+//! and the fixed parts of the special bodies —
+//! a symbolic link's target length, a device's `rdev`, and the IPC types' link count.
+//! A variable-length tail (a block list, a directory index, or a symbolic link's
+//! target bytes) begins where the fixed part ends and is read by the reader built
+//! on these bytes.
 
 #![short_vis_path::add(squashfs)]
 
@@ -480,3 +481,192 @@ impl LDirInode {
 }
 
 const _: () = assert!(size_of::<LDirInode>() == LDirInode::SIZE);
+
+/// Hold the fixed part of a symbolic link's body, before its target bytes.
+///
+/// The fixed part is eight bytes: the hard link count and the target's length.
+/// Those two values are shared by the basic link (type 3) and the extended link
+/// (type 10); the extended form's xattr id follows the target bytes rather than
+/// the fixed part, so the same record states both layouts.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct SymlinkInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the target's length in bytes.
+    symlink_size: u32,
+}
+
+impl SymlinkInode {
+    /// Give the symlink body its eight bytes.
+    pub(in squashfs) const SIZE: usize = 8;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the target's length in bytes.
+    pub(in squashfs) fn symlink_size(&self) -> u32 {
+        self.symlink_size
+    }
+}
+
+const _: () = assert!(size_of::<SymlinkInode>() == SymlinkInode::SIZE);
+
+/// Hold the fixed part of a block or character device's body.
+///
+/// The fixed part is eight bytes: the hard link count and the encoded device number.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct DeviceInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the encoded device number.
+    rdev: u32,
+}
+
+impl DeviceInode {
+    /// Give the device body its eight bytes.
+    pub(in squashfs) const SIZE: usize = 8;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the encoded device number.
+    pub(in squashfs) fn rdev(&self) -> u32 {
+        self.rdev
+    }
+}
+
+const _: () = assert!(size_of::<DeviceInode>() == DeviceInode::SIZE);
+
+/// Hold the fixed part of an extended block or character device's body.
+///
+/// The fixed part is twelve bytes: the device's two fields and the xattr id.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct LDeviceInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the encoded device number.
+    rdev: u32,
+    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    xattr_index: u32,
+}
+
+impl LDeviceInode {
+    /// Give the extended device body its twelve bytes.
+    pub(in squashfs) const SIZE: usize = 12;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the encoded device number.
+    pub(in squashfs) fn rdev(&self) -> u32 {
+        self.rdev
+    }
+
+    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    pub(in squashfs) fn xattr_index(&self) -> u32 {
+        self.xattr_index
+    }
+}
+
+const _: () = assert!(size_of::<LDeviceInode>() == LDeviceInode::SIZE);
+
+/// Hold the fixed part of a FIFO or socket's body.
+///
+/// The fixed part is four bytes: the hard link count. Both kinds keep a zero
+/// device number, so the image states none.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct IpcInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+}
+
+impl IpcInode {
+    /// Give the IPC body its four bytes.
+    pub(in squashfs) const SIZE: usize = 4;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+}
+
+const _: () = assert!(size_of::<IpcInode>() == IpcInode::SIZE);
+
+/// Hold the fixed part of an extended FIFO or socket's body.
+///
+/// The fixed part is eight bytes: the hard link count and the xattr id.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(in squashfs) struct LIpcInode {
+    /// Hold the hard link count the image states.
+    nlink: u32,
+    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    xattr_index: u32,
+}
+
+impl LIpcInode {
+    /// Give the extended IPC body its eight bytes.
+    pub(in squashfs) const SIZE: usize = 8;
+
+    /// Decodes the body from exactly `SIZE` bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != Self::SIZE {
+            return None;
+        }
+        Some(Self::from_bytes(bytes))
+    }
+
+    /// Returns the hard link count the image states.
+    pub(in squashfs) fn nlink(&self) -> u32 {
+        self.nlink
+    }
+
+    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    pub(in squashfs) fn xattr_index(&self) -> u32 {
+        self.xattr_index
+    }
+}
+
+const _: () = assert!(size_of::<LIpcInode>() == LIpcInode::SIZE);

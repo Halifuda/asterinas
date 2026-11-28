@@ -19,7 +19,7 @@ use crate::{
         utils::DirentVisitor,
         vfs::{
             file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock},
-            inode::{Extension, FileOps, Inode, Metadata},
+            inode::{Extension, FileOps, Inode, Metadata, SymbolicLink},
             path::Dentry,
         },
     },
@@ -153,6 +153,10 @@ impl Inode for SquashfsInode {
 
     fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
         self.lookup_impl(name)
+    }
+
+    fn read_link(&self) -> Result<SymbolicLink> {
+        self.read_link_impl()
     }
 
     fn extension(&self) -> &Extension {

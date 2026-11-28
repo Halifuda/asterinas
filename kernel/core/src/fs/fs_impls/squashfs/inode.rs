@@ -66,6 +66,7 @@
 
 use core::time::Duration;
 
+use device_id::DeviceId;
 use io_util::batch::IoBatch;
 use ostd::mm::{VmIo, VmIoFill};
 
@@ -86,7 +87,7 @@ use crate::{
         utils::DirentVisitor,
         vfs::{
             file_system::FileSystem,
-            inode::{Extension, Inode, Metadata},
+            inode::{Extension, Inode, Metadata, SymbolicLink},
         },
     },
     prelude::*,
@@ -163,6 +164,13 @@ impl SquashfsInode {
             InodeBody::ExtendedDir { ldir_inode, .. } => {
                 ldir_inode.stored_size_plus_dot_entries() as usize
             }
+            InodeBody::Symlink { inode, .. } | InodeBody::ExtendedSymlink { inode, .. } => {
+                inode.symlink_size() as usize
+            }
+            InodeBody::Device { .. }
+            | InodeBody::ExtendedDevice { .. }
+            | InodeBody::Ipc { .. }
+            | InodeBody::ExtendedIpc { .. } => 0,
         }
     }
 
@@ -175,13 +183,28 @@ impl SquashfsInode {
     pub(in squashfs) fn metadata_impl(&self) -> Result<Metadata> {
         let fs = self.mount();
         let size = self.size_impl();
-        let (nr_hard_links, nr_sectors_allocated) = match self.record().body() {
+        let (nr_hard_links, nr_sectors_allocated, self_dev_id) = match self.record().body() {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
                 let file = self.record().file();
-                (file.nlink() as usize, file.nr_sectors_allocated())
+                (file.nlink() as usize, file.nr_sectors_allocated(), None)
             }
-            InodeBody::Dir { dir_inode } => (dir_inode.nlink() as usize, 0),
-            InodeBody::ExtendedDir { ldir_inode, .. } => (ldir_inode.nlink() as usize, 0),
+            InodeBody::Dir { dir_inode } => (dir_inode.nlink() as usize, 0, None),
+            InodeBody::ExtendedDir { ldir_inode, .. } => (ldir_inode.nlink() as usize, 0, None),
+            InodeBody::Symlink { inode, .. } | InodeBody::ExtendedSymlink { inode, .. } => {
+                (inode.nlink() as usize, 0, None)
+            }
+            InodeBody::Device { inode } => (
+                inode.nlink() as usize,
+                0,
+                DeviceId::from_encoded_u64(u64::from(inode.rdev())),
+            ),
+            InodeBody::ExtendedDevice { inode } => (
+                inode.nlink() as usize,
+                0,
+                DeviceId::from_encoded_u64(u64::from(inode.rdev())),
+            ),
+            InodeBody::Ipc { inode } => (inode.nlink() as usize, 0, None),
+            InodeBody::ExtendedIpc { inode } => (inode.nlink() as usize, 0, None),
         };
 
         Ok(Metadata {
@@ -198,7 +221,7 @@ impl SquashfsInode {
             uid: self.owner_impl()?,
             gid: self.group_impl()?,
             container_dev_id: fs.device_id(),
-            self_dev_id: None,
+            self_dev_id,
             birth_at: None,
         })
     }
@@ -497,6 +520,18 @@ impl SquashfsInode {
         page_cache.read().as_vmo().read(offset, writer)?;
 
         Ok(read_len)
+    }
+
+    /// Returns the symbolic link's target; a target that is not UTF-8 is `EILSEQ`.
+    pub(in squashfs) fn read_link_impl(&self) -> Result<SymbolicLink> {
+        let fs = self.mount();
+        let target =
+            self.record()
+                .symlink_target(fs.image(), fs.metadata_cache(), fs.decompressor())?;
+        let target = String::from_utf8(target)
+            .map_err(|_| Error::with_message(Errno::EILSEQ, "the symlink target is not UTF-8"))?;
+
+        Ok(SymbolicLink::Plain(target))
     }
 
     /// Caller: FileOps::write_at via impl_for_vfs. Callee: none.
