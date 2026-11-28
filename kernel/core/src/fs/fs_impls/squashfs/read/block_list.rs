@@ -11,7 +11,10 @@
 //!
 //! The first data block sits at the record's stated image position;
 //! each later block sits right after the previous one.
-//! A block of length zero occupies no image bytes and reads as zeros.
+//! A block whose word is all zero bytes is sparse: it occupies no image bytes and reads
+//! as zeros.
+//! A zero stored length with the uncompressed bit set is not sparse;
+//! it names a stored block of no bytes, which cannot be read.
 //!
 //! Reading one block is also where the image's two halves meet:
 //! the entry says how many bytes to fetch,
@@ -24,7 +27,7 @@
 //! the data cache, which reads and decodes a key once while its entry stays
 //! resident.
 //! A sparse block has no stored bytes, so it never reaches the cache and its pages
-//! are zeroed instead.
+//! are zeroed instead; a zero-length stored block is refused before the cache.
 
 #![short_vis_path::add(squashfs)]
 
@@ -47,6 +50,17 @@ pub(in squashfs) struct DataBlockDescriptor {
     is_uncompressed: bool,
 }
 
+/// Classify a block list entry by how its block reaches the page cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in squashfs) enum DataBlockKind {
+    /// Hold a block whose entry is all zero bytes; it reads as zeros and never reaches the cache.
+    Sparse,
+    /// Hold a block that states stored bytes to fetch.
+    Stored,
+    /// Hold a block that states no stored bytes with the uncompressed bit set; it is malformed.
+    ZeroLength,
+}
+
 impl DataBlockDescriptor {
     /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
@@ -66,6 +80,20 @@ impl DataBlockDescriptor {
     /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
+    }
+
+    /// Classify the block from its stored length and uncompressed flag.
+    ///
+    /// A zero stored length alone is not sparse: a zero length with the uncompressed
+    /// bit set states a stored block of no bytes.
+    pub(in squashfs) fn kind(&self) -> DataBlockKind {
+        if self.stored_len > 0 {
+            DataBlockKind::Stored
+        } else if self.is_uncompressed {
+            DataBlockKind::ZeroLength
+        } else {
+            DataBlockKind::Sparse
+        }
     }
 
     /// Caller: inode::read_page_async. Callee: DataCache::fetch.

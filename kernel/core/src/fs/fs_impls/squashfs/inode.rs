@@ -74,7 +74,7 @@ use super::{
     format::{dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
     read::{
-        block_list::BlockListCursor,
+        block_list::{BlockListCursor, DataBlockKind},
         dir::{DirCursor, DirWalkMode},
         inode_record::{DirBody, InodeBody, InodeRecord},
         meta_index::BlockListStart,
@@ -674,10 +674,19 @@ impl PageCacheBackend for SquashfsInode {
             return_errno_with_message!(Errno::EIO, "the block list ends before the page's block");
         };
 
-        if stored.stored_len() == 0 {
-            locked_page.fill_zeros(0, PAGE_SIZE)?;
-            locked_page.set_up_to_date();
-            return Ok(());
+        match stored.kind() {
+            DataBlockKind::Sparse => {
+                locked_page.fill_zeros(0, PAGE_SIZE)?;
+                locked_page.set_up_to_date();
+                return Ok(());
+            }
+            DataBlockKind::ZeroLength => {
+                return_errno_with_message!(
+                    Errno::EIO,
+                    "the block list entry states a zero-length stored block"
+                );
+            }
+            DataBlockKind::Stored => {}
         }
 
         let hold = stored.load(fs.data_cache(), fs.image(), fs.decompressor())?;

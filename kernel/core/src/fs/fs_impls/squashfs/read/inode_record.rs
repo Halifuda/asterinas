@@ -125,6 +125,14 @@ pub(in squashfs) enum FileBody<'a> {
     },
 }
 
+/// Count the 512-byte sectors an extended file's data occupies.
+///
+/// Subtract `sparse` from `file_size` and add 511 before the shift with `wrapping_sub`
+/// and `wrapping_add`, so a sparse count above the file size wraps instead of rounding up.
+fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
+    (file_size.wrapping_sub(sparse).wrapping_add(511) >> 9) as usize
+}
+
 impl FileBody<'_> {
     /// Returns the file's length in bytes.
     pub(in squashfs) fn file_size(&self) -> u64 {
@@ -217,12 +225,7 @@ impl FileBody<'_> {
     pub(in squashfs) fn nr_sectors_allocated(&self) -> usize {
         match self {
             Self::Basic { inode, .. } => (inode.file_size() as usize).div_ceil(512),
-            Self::Extended { inode, .. } => {
-                // The sparse count may exceed the length, so the difference wraps
-                // the way the format states the allocated byte count.
-                let allocated = inode.file_size().wrapping_sub(inode.sparse());
-                allocated.div_ceil(512) as usize
-            }
+            Self::Extended { inode, .. } => sectors_allocated(inode.file_size(), inode.sparse()),
         }
     }
 }

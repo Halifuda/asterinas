@@ -32,7 +32,9 @@
 //!   v
 //! next_block()  entry: low 24 bits length | bit 24 uncompressed | bits 25-31 must be zero
 //!   |
-//!   +- ... side: stored_len == 0 (sparse) -> zero the page, no device read, no cache entry
+//!   +- ... side: kind() == Sparse (whole word 0) -> zero the page, no device read, no cache entry
+//!   +- ... side: kind() == ZeroLength (0 length, bit 24) -> EIO before the cache
+//!   +- ... side: kind() == Stored -> the stored bytes are fetched below
 //!   |
 //!   v
 //! DataCache::fetch(key = (image position, expected length), stored_len, is_uncompressed)
