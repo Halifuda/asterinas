@@ -22,10 +22,14 @@ if [ -f matrix_cases_twofive.tsv ]; then
 	./matrix_batch_twofive || status=1
 fi
 
+if [ -f matrix_cases_three.tsv ]; then
+	./matrix_batch_three || status=1
+fi
+
 if [ -f matrix_cases.tsv ]; then
 	./matrix_batch || status=1
 elif [ -f matrix_cases_frag.tsv ] || [ -f matrix_cases_two.tsv ] || \
-	[ -f matrix_cases_twofive.tsv ]; then
+	[ -f matrix_cases_twofive.tsv ] || [ -f matrix_cases_three.tsv ]; then
 	# A later slice's boot only carries its own table.
 	:
 else
