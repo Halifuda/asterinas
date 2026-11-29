@@ -17,11 +17,11 @@
 //! rather than with the cache.
 //!
 //! The cache is bounded at eight entries, and no entry decodes past the metadata
-//! block size, so the resident bytes stay at most 64 KiB.
+//! block size, so eight resident blocks hold at most 64 KiB.
 //! Reclaim is CLOCK with a second chance: a hit grants its entry one more sweep,
 //! and a later sweep drops an entry that no reader holds.
-//! A reader's `Arc` pins the entry it holds, so a sweep over entries that are all
-//! pinned ends above the bound instead of waiting for one to go away, and the next
+//! A reader's `Arc` pins the entry it holds, so a sweep that finds every entry
+//! pinned or freshly marked ends above the bound rather than waiting, and the next
 //! publish sweeps again.
 //!
 //! # Locking
@@ -101,8 +101,8 @@ impl MetadataBlock {
 
 /// Hold one published block and its CLOCK reference mark.
 ///
-/// A true mark grants the entry one sweep of grace: that sweep clears the mark,
-/// and only a later visit may drop the entry.
+/// A true mark grants the entry one sweep of grace: a sweep that reaches it while
+/// it is unpinned clears the mark, and only a later visit may drop the entry.
 /// A reader holds its own `Arc`, so the sweep can drop an entry without freeing
 /// bytes the reader still uses; the strong count keeps such an entry pinned.
 /// This blocks two mistakes: dropping a block a reader is still reading, and
@@ -213,10 +213,10 @@ impl CacheInner {
     /// `published` goes to the back of the sweep order.
     /// A sweep runs only while `blocks` holds more than `CACHED_BLOCK_LIMIT`
     /// entries, so a publish within the bound touches no mark.
-    /// A sweep visits at most as many keys as `clock` holds, clears each entry's
-    /// reference mark, and drops the first entry that is neither marked nor pinned;
-    /// a pinned entry is one whose block has more than one strong reference, the
-    /// cache's own plus a reader's.
+    /// A sweep visits at most as many keys as `clock` holds, clears the mark of each
+    /// unpinned entry it reaches, and drops the first entry that is neither marked
+    /// nor pinned; a pinned entry is one whose block has more than one strong
+    /// reference, the cache's own plus a reader's.
     /// A sweep that finds only pinned entries leaves the cache above the bound, and
     /// the next publish sweeps again.
     /// This blocks three mistakes: waiting on a reader, which would turn a cache

@@ -872,10 +872,10 @@ mod tests {
     /// Drive one target block through the slotted, exhausted, and below-first-step
     /// paths.
     ///
-    /// The three paths must return the same bytes as a walk from the list's first
-    /// entry. The bytes come from a synthetic image on a `MetaIndexMemoryDisk`
-    /// (`meta_index_image`), so the test needs no mount and no file on disk; it does
-    /// need the image, because the bytes are what it compares.
+    /// The three paths must return the same block list entries as a walk from the
+    /// list's first entry, and name the same block descriptor. The entries come from a
+    /// synthetic image on a `MetaIndexMemoryDisk` (`meta_index_image`), so the test
+    /// needs no mount or file on disk, only the image it reads them from.
     #[ktest]
     fn meta_index_three_modes_agree() {
         let fixture = meta_index_image();
