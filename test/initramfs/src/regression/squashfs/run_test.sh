@@ -37,11 +37,18 @@ if [ -f matrix_cases_six.tsv ]; then
 	./matrix_batch_six || status=1
 fi
 
+# Slice-seven (malformed images) behaves the same way: SKIP when its images
+# are absent.
+if [ -f matrix_cases_seven.tsv ]; then
+	./matrix_batch_seven || status=1
+fi
+
 if [ -f matrix_cases.tsv ]; then
 	./matrix_batch || status=1
 elif [ -f matrix_cases_frag.tsv ] || [ -f matrix_cases_two.tsv ] || \
 	[ -f matrix_cases_twofive.tsv ] || [ -f matrix_cases_three.tsv ] || \
-	[ -f matrix_cases_four.tsv ] || [ -f matrix_cases_six.tsv ]; then
+	[ -f matrix_cases_four.tsv ] || [ -f matrix_cases_six.tsv ] || \
+	[ -f matrix_cases_seven.tsv ]; then
 	# A later slice's boot only carries its own table.
 	:
 else
