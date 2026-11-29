@@ -12,13 +12,17 @@ include ../../common/Makefile
 SQFS_SHARED_OBJS := $(OBJ_OUTPUT_DIR)/sqfs_common.o \
 	$(OBJ_OUTPUT_DIR)/sqfs_ops.o
 
-# The group binaries, one per group table. Listing them makes the link rule an
-# explicit rule; common/Makefile's earlier generic "%: %.c" pattern would
-# otherwise win and link the group source without the shared objects.
-SQFS_GROUP_TESTS := $(OBJ_OUTPUT_DIR)/mount_metadata_test
+# Every *_test.c is a group binary and every cases_*/expect_*.tsv is a runtime
+# input; the wildcards keep adding a group to a one-line change.
+SQFS_GROUP_TESTS := \
+	$(addprefix $(OBJ_OUTPUT_DIR)/,$(patsubst %.c,%,$(wildcard *_test.c)))
+SQFS_TABLES := $(wildcard cases_*.tsv) $(wildcard expect_*.tsv)
 
-all: $(OBJ_OUTPUT_DIR)/cases_mount_metadata.tsv \
-	$(OBJ_OUTPUT_DIR)/expect_mount_metadata.tsv \
+# Listing the group binaries makes the link rule explicit; common/Makefile's
+# earlier generic "%: %.c" pattern would otherwise win and link a group source
+# without the shared objects.
+all: $(SQFS_GROUP_TESTS) \
+	$(addprefix $(OBJ_OUTPUT_DIR)/,$(SQFS_TABLES)) \
 	$(OBJ_OUTPUT_DIR)/images.sha256
 
 # common/Makefile compiles one source per binary. The shared objects and the

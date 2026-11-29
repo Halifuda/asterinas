@@ -6,9 +6,10 @@ Usage: python3 -I -B check_tables.py
 
 The checks are mechanical: case identifiers are unique, every semantic row
 exists in facts/behavior-*.md, every image is in images.sha256, every case has
-at least one expectation, every expectation names a known case and one of the
-three relations sqfs_common.c implements (review MF5), and every key is one
-the op for that case emits.
+at least one expectation, every mount_errno case has a mount_errno.errno
+expectation, each group's expectation table fits SQFS_MAX_EXPECTS, every
+expectation names a known case and one of the three relations sqfs_common.c
+implements (review MF5), and every key is one the op for that case emits.
 """
 
 import glob
@@ -116,6 +117,16 @@ def read_manifest(path):
     return names
 
 
+def read_expect_limit(path):
+    """Returns SQFS_MAX_EXPECTS from sqfs_common.h."""
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            match = re.match(r"^\s*#define\s+SQFS_MAX_EXPECTS\s+(\d+)", line)
+            if match is not None:
+                return int(match.group(1))
+    raise SystemExit("cannot find SQFS_MAX_EXPECTS in %s" % path)
+
+
 def arity_ok(word, nparts):
     """Returns True when nparts matches the op's declared arity."""
     arity = OPS[word]
@@ -135,9 +146,14 @@ def main():
                 continue
             cases.append(row)
 
+    expect_limit = read_expect_limit(os.path.join(PACKAGE, "sqfs_common.h"))
     expects = []
+    expect_counts = {}
     for path in sorted(glob.glob(os.path.join(PACKAGE, "expect_*.tsv"))):
-        for row in read_tsv(path):
+        group = os.path.basename(path)[len("expect_"):-len(".tsv")]
+        rows = read_tsv(path)
+        expect_counts[group] = expect_counts.get(group, 0) + len(rows)
+        for row in rows:
             if len(row) < 4:
                 problems.append("%s: expected at least 4 columns, got %d" %
                                 (os.path.basename(path), len(row)))
@@ -158,12 +174,20 @@ def main():
     if not expects:
         problems.append("no expectations found")
 
+    # R2: each group's expectation table must fit in SQFS_MAX_EXPECTS.
+    for group, count in sorted(expect_counts.items()):
+        if count > expect_limit:
+            problems.append("%s: %d expectation rows exceeds "
+                            "SQFS_MAX_EXPECTS=%d" %
+                            (group, count, expect_limit))
+
     ids = [row[0] for row in cases]
     duplicates = sorted({name for name in ids if ids.count(name) > 1})
     if duplicates:
         problems.append("duplicate case ids: %r" % duplicates)
 
     by_id = {}
+    mount_errno_cases = set()
     for row in cases:
         case_id, rows, image, op, expected_errno, result, anchor, basis = row
         by_id[case_id] = row
@@ -207,6 +231,7 @@ def main():
             problems.append("%s: name_too_long should expect ENAMETOOLONG" %
                             case_id)
         if word == "mount_errno":
+            mount_errno_cases.add(case_id)
             if expected_errno == "0":
                 problems.append("%s: mount_errno needs a failing errno" %
                                 case_id)
@@ -221,6 +246,7 @@ def main():
 
     covered = set()
     observed_errnos = {}
+    mount_errno_rows = set()
     for row in expects:
         case_id, key, cmp_value, value = row[0], row[1], row[2], row[3]
         covered.add(case_id)
@@ -233,6 +259,8 @@ def main():
                             (case_id, cmp_value, key))
             continue
         if cmp_value == "eq":
+            if key == "mount_errno.errno":
+                mount_errno_rows.add(case_id)
             if key.endswith(".errno") or word == "erofs":
                 observed_errnos.setdefault(case_id, []).append((key, value))
             if word not in KEY_RE:
@@ -256,6 +284,12 @@ def main():
             if value != expected:
                 problems.append("%s: %s=%r but expected_errno=%r" %
                                 (case_id, key, value, expected))
+
+    # R1: every mount_errno case must carry a mount_errno.errno expectation.
+    for case_id in sorted(mount_errno_cases):
+        if case_id not in mount_errno_rows:
+            problems.append("%s: mount_errno case lacks "
+                            "mount_errno.errno expectation" % case_id)
 
     for case_id in ids:
         if case_id not in covered:
