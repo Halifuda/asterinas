@@ -31,6 +31,10 @@ TYPE_NAMES = {
     11: "LBLKDEV", 12: "LCHRDEV", 13: "LFIFO", 14: "LSOCKET",
 }
 
+# Fixed record sizes from facts/format-inode.md section 8.
+EXT_FIXED = {1: 32, 2: 32, 3: 24, 4: 24, 5: 24, 6: 20, 7: 20, 8: 40,
+             9: 56, 10: 24, 11: 28, 12: 28, 13: 24, 14: 24}
+
 SB_FIELDS = (
     "magic", "inodes", "mkfs_time", "block_size", "fragments",
     "compression", "block_log", "flags", "no_ids", "s_major", "s_minor",
@@ -170,6 +174,14 @@ class Image:
                 "<IIHHI", raw, DIR_START_BLOCK_OFF)
             rec.update(start_block=start_block, nlink=nlink,
                        file_size=file_size, dir_offset=offset, parent=parent)
+            rec["dir_pos"] = pos
+        elif itype == 8:  # LDIR
+            raw, pos = self.meta_read(base_block, ref[1], 40)
+            (nlink, file_size, start_block, parent, i_count, offset,
+             xattr) = struct.unpack_from("<IIIIHHI", raw, 16)
+            rec.update(nlink=nlink, file_size=file_size,
+                       start_block=start_block, parent=parent,
+                       i_count=i_count, dir_offset=offset, xattr=xattr)
             rec["dir_pos"] = pos
         return rec
 
@@ -415,6 +427,199 @@ def make_fragment_variants(images_dir):
     require(zroot["abs"] is not None, "zero base must be built with -noI")
     data = patch_field(zero, zroot["abs"] + REG_FRAGMENT_OFF, "<I", 0)
     _emit(images_dir, "bad1_frag_zero_frags_inode", data)
+
+
+# ------------------------------------------------------- two-five variants
+
+TWO_FIVE_BASE = "twofive_basic.sqfs"
+TWO_FIVE_SYMLINK_SIZE = 0x14
+TWO_FIVE_LONG_LINKS = ["/s_l%d" % index for index in range(8)]
+
+
+def u16(blob, off):
+    return struct.unpack_from("<H", blob, off)[0]
+
+
+def u32(blob, off):
+    return struct.unpack_from("<I", blob, off)[0]
+
+
+def stream_segments(img, block, offset, count):
+    """Segments covering count metadata-stream bytes from (block, offset)."""
+    segments = []
+    while count:
+        body, nxt, _stored, uncompressed = img.meta_block(block)
+        if not uncompressed:
+            raise SquashfsError(
+                "metadata block at %#x is compressed; patching needs -noI" %
+                block)
+        if offset >= len(body):
+            if nxt >= img.bytes_used:
+                raise SquashfsError(
+                    "offset %d past the metadata stream at %#x" %
+                    (offset, block))
+            block, offset = nxt, 0
+            continue
+        take = min(count, len(body) - offset)
+        segments.append({
+            "block": block,
+            "offset": offset,
+            "abs": block + 2 + offset,
+            "nbytes": take,
+        })
+        offset += take
+        count -= take
+    return segments
+
+
+def patch_stream(data, segments, blob):
+    """Writes blob over the metadata-stream segments, in order."""
+    if len(blob) != sum(segment["nbytes"] for segment in segments):
+        raise SquashfsError("blob length does not match the segments")
+    payload = bytearray(data)
+    cursor = 0
+    for segment in segments:
+        take = segment["nbytes"]
+        payload[segment["abs"]:segment["abs"] + take] = blob[cursor:cursor +
+                                                             take]
+        cursor += take
+    return bytes(payload)
+
+
+def field_at(img, inode, offset, length):
+    """Segments of a field at offset from the record start."""
+    return stream_segments(img, inode["record_block"],
+                           inode["record_offset"] + offset, length)
+
+
+def parse_any(img, ref):
+    """Parses any inode type, extending Image.parse_inode for 3-7 and 10-14."""
+    inode = img.parse_inode(ref)
+    itype = inode["type"]
+    block = img.inode_table_start + ref[0]
+    inode["record_block"] = block
+    inode["record_offset"] = ref[1]
+    inode["fixed_size"] = EXT_FIXED.get(itype)
+    if itype in (3, 10):
+        raw, _ = img.meta_read(block, ref[1], EXT_FIXED[itype])
+        inode["nlink"] = u32(raw, 16)
+        inode["symlink_size"] = u32(raw, 20)
+        target, _ = img.meta_read(block, ref[1] + EXT_FIXED[itype],
+                                  inode["symlink_size"])
+        inode["target"] = target
+        if itype == 10:
+            xattr, _ = img.meta_read(
+                block, ref[1] + EXT_FIXED[itype] + inode["symlink_size"], 4)
+            inode["xattr"] = u32(xattr, 0)
+    elif itype in (4, 5, 11, 12):
+        raw, _ = img.meta_read(block, ref[1], EXT_FIXED[itype])
+        inode["nlink"] = u32(raw, 16)
+        inode["rdev"] = u32(raw, 20)
+        if itype in (11, 12):
+            inode["xattr"] = u32(raw, 24)
+    elif itype in (6, 7, 13, 14):
+        raw, _ = img.meta_read(block, ref[1], EXT_FIXED[itype])
+        inode["nlink"] = u32(raw, 16)
+        if itype in (13, 14):
+            inode["xattr"] = u32(raw, 20)
+    return inode
+
+
+def walk_all(img):
+    """Maps absolute path -> parsed inode for every type (dirs recursed)."""
+    acc = {}
+
+    def visit(ref, path):
+        inode = parse_any(img, ref)
+        acc[path] = inode
+        if inode["type"] in (1, 8):
+            for entry in img.read_dir(inode):
+                child = path.rstrip("/") + "/" + entry["name"]
+                visit(entry["ref"], child)
+
+    visit((img.root_inode >> 16, img.root_inode & 0xFFFF), "/")
+    return acc
+
+
+def make_twofive_variants(images_dir):
+    """Derives the three bad25_* images from twofive_basic.sqfs."""
+    base_path = os.path.join(images_dir, TWO_FIVE_BASE)
+    with open(base_path, "rb") as handle:
+        base = handle.read()
+    img = Image(base_path)
+    walk = walk_all(img)
+    basic = walk["/s_basic"]
+    require(basic["type"] == 3, "s_basic is a basic symlink")
+    require(basic["symlink_size"] <= META_SIZE, "s_basic target is short")
+    require(walk["/"]["type"] == 1, "the basic image root is a DIR")
+
+    segments = field_at(img, basic, TWO_FIVE_SYMLINK_SIZE, 4)
+    data = patch_stream(base, segments, struct.pack("<I", 4097))
+    require(struct.unpack_from("<I", data, segments[0]["abs"])[0] == 4097,
+            "symlink_size is 4097")
+    _emit(images_dir, "bad25_symlink_too_long", data)
+
+    spanning = []
+    for path_name in TWO_FIVE_LONG_LINKS:
+        inode = walk[path_name]
+        require(inode["type"] == 3, "%s is a basic symlink" % path_name)
+        segs = stream_segments(img, inode["record_block"],
+                               inode["record_offset"] + 24,
+                               inode["symlink_size"])
+        if len(segs) > 1:
+            spanning.append((path_name, inode, segs))
+    require(spanning, "at least one long symlink target crosses a block")
+    chosen, _chosen_inode, chosen_segments = spanning[0]
+    target_block = chosen_segments[1]["block"]
+    require(walk["/"]["record_block"] != target_block,
+            "root inode is outside the corrupted target block")
+    header = u16(base, target_block)
+    require(header & COMP_BIT,
+            "target metadata block is stored uncompressed")
+    payload = base[target_block + 2:target_block + 2 + 64]
+    try:
+        zlib.decompress(payload)
+    except zlib.error:
+        pass
+    else:
+        raise SystemExit(
+            "precondition failed: target metadata payload inflates")
+    data = patch_field(base, target_block, "<H", header & 0x7FFF)
+
+    errno_by_path = {}
+    for path_name in TWO_FIVE_LONG_LINKS:
+        inode = walk[path_name]
+        blocks = set()
+        for seg in stream_segments(img, inode["record_block"],
+                                   inode["record_offset"], 24):
+            blocks.add(seg["block"])
+        for seg in stream_segments(img, inode["record_block"],
+                                   inode["record_offset"] + 24,
+                                   inode["symlink_size"]):
+            blocks.add(seg["block"])
+        errno_by_path[path_name] = "EIO" if target_block in blocks else "0"
+    require(errno_by_path.get(chosen) == "EIO",
+            "the chosen spanning symlink reads the corrupted block")
+    require(sum(1 for value in errno_by_path.values() if value == "0") >= 1,
+            "at least one long symlink still reads")
+    _emit(images_dir, "bad25_symlink_target_meta", data)
+
+    record_block = basic["record_block"]
+    require(walk["/"]["record_block"] != record_block,
+            "root inode is outside the corrupted record block")
+    header = u16(base, record_block)
+    require(header & COMP_BIT,
+            "record metadata block is stored uncompressed")
+    payload = base[record_block + 2:record_block + 2 + 64]
+    try:
+        zlib.decompress(payload)
+    except zlib.error:
+        pass
+    else:
+        raise SystemExit(
+            "precondition failed: record metadata payload inflates")
+    data = patch_field(base, record_block, "<H", header & 0x7FFF)
+    _emit(images_dir, "bad25_inode_meta_badgzip", data)
 
 
 def main():

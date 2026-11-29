@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+# Columns: case_id, rows, image, op, expected_errno, expected_result, anchor, basis
+cn01-001	N-01	twofive_basic.sqfs	stat_nofollow:/s_basic	0	lstat of the basic symlink reports mode 0120777, size 14, nlink 1, no blocks and rdev 0	inode.c:299-321	measurement
+cn01-002	N-02	twofive_ext.sqfs	stat_nofollow:/s_basic	0	lstat of the extended symlink reports the same fields with one xattr block	inode.c:322-335	measurement
+cn01-003	N-03	twofive_basic.sqfs	stat:/bd0	0	stat of the block device reports mode 060644 and rdev 8:1	inode.c:342-364	measurement
+cn01-004	N-04	twofive_basic.sqfs	stat:/cd0	0	stat of the character device reports mode 020644 and rdev 1:3	inode.c:342-364	measurement
+cn01-005	N-05	twofive_ext.sqfs	stat:/bd0	0	stat of the extended block device matches the basic device plus one xattr block	inode.c:365-389	measurement
+cn01-006	N-05	twofive_ext.sqfs	stat:/cd0	0	stat of the extended character device matches the basic device plus one xattr block	inode.c:365-389	measurement
+cn01-007	N-06	twofive_basic.sqfs	stat:/fifo0	0	stat of the FIFO reports mode 010644 and no blocks	inode.c:390-407	measurement
+cn01-008	N-06	twofive_ext.sqfs	stat:/fifo0	0	stat of the extended FIFO reports one xattr block	inode.c:408-427	measurement
+cn01-009	N-07	twofive_basic.sqfs	stat:/sock0	0	stat of the socket reports mode 140644 and no blocks	inode.c:390-407	measurement
+cn01-010	N-07	twofive_ext.sqfs	stat:/sock0	0	stat of the extended socket reports one xattr block	inode.c:408-427	measurement
+cn01-011	N-08	twofive_basic.sqfs	stat:/bd1	0	stat reports the large block device 8:300 in st_rdev	include/linux/kdev_t.h:46-51	measurement
+cn01-012	N-08	twofive_basic.sqfs	stat:/cd1	0	stat reports the large character device 4095:1048575 in st_rdev	include/linux/kdev_t.h:46-51	measurement
+cn01-013	N-09	twofive_basic.sqfs	readlink:/s_basic:4096	0	readlink returns the 14-byte target	inode.c:308-321	measurement
+cn01-014	N-09	twofive_basic.sqfs	readlink:/s_basic:4	0	a 4-byte buffer returns the first 4 target bytes	inode.c:308-321	measurement
+cn01-015	N-10	twofive_ext.sqfs	readlink:/s_basic:4096	0	readlink of the extended symlink returns the same 14-byte target	inode.c:322-335	measurement
+cn01-016	N-11	twofive_basic.sqfs	readlink:/s_l1:4096	0	readlink returns the full 4000-byte target that spans metadata blocks	symlink.c:64-91	measurement
+cn01-017	N-12	bad25_symlink_too_long.sqfs	stat_errno:/s_basic:EINVAL	EINVAL	stat fails with EINVAL when symlink_size exceeds the page size	inode.c:308-312	contract
+cn01-018	N-13	twofive_basic.sqfs	readdir:/	0	readdir maps symlinks, devices, FIFO and socket to their DT_* types	dir.c:27-29,195-198	measurement
+cn01-019	N-13	twofive_ext.sqfs	readdir:/	0	readdir of the extended image maps the same file types	dir.c:27-29,195-198	measurement
+cn01-020	N-14	twofive_ext.sqfs	lookup_nofollow:/s_basic	0	lookup without following reports the extended symlink itself	inode.c:299-427	measurement
+cn01-021	N-15	bad25_symlink_target_meta.sqfs	readlink_errno:/s_l0:/s_l1:/s_l2:/s_l3:/s_l4:/s_l5:/s_l6:/s_l7	EIO	readlink fails with EIO for the symlinks whose target crosses the corrupted metadata block	symlink.c:52-61,73-80	contract
+cn01-022	N-16	bad25_inode_meta_badgzip.sqfs	stat_errno:/s_basic:EIO	EIO	stat fails with EIO when the inode fixed record cannot be inflated	cache.c:344-358	contract
+cn01-023	N-17	twofive_basic.sqfs	readlink:/s_nonutf8:4096:EILSEQ	EILSEQ	readlink fails with EILSEQ for a non-UTF-8 target	symlink.c:33-98	contract
+cn01-024	N-17	twofive_ext.sqfs	readlink:/s_nonutf8:4096:EILSEQ	EILSEQ	readlink of the extended non-UTF-8 symlink fails with EILSEQ	symlink.c:33-98	contract
+cn01-025	N-18	twofive_basic.sqfs	readlink:/f_plain.txt:4096:EINVAL	EINVAL	readlink fails with EINVAL for a regular file	kernel/core/src/syscall/readlink.rs:44	contract

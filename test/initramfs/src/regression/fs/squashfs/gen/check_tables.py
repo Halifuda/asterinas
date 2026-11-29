@@ -45,6 +45,10 @@ OPS = {
     "frag_tail": 4,
     "stat_errno": 3,
     "pread_errno": 3,
+    "stat_nofollow": 2,
+    "readlink": (3, 4),
+    "readlink_errno": (2, 3, 4, 5, 6, 7, 8, 9),
+    "lookup_nofollow": 2,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -53,7 +57,10 @@ KEY_RE = {
     r"mount_smoke\.(errno|stat_root|statfs_root|readdir_root|read_root_file)",
     "erofs": r"erofs\.(open_for_write|create|mkdir|unlink|rename|truncate)",
     "stat":
-    r"stat\.(errno|mode|size|nlink|blocks|uid|gid|atime|mtime|ctime|"
+    r"stat\.(errno|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
+    r"atime_nsec|mtime_nsec|ctime_nsec)",
+    "stat_nofollow":
+    r"stat\.(errno|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
     r"atime_nsec|mtime_nsec|ctime_nsec)",
     "statfs":
     r"statfs\.(errno|f_type|f_bsize|f_blocks|f_bfree|f_bavail|f_files|"
@@ -78,6 +85,9 @@ KEY_RE = {
     "frag_tail": r"frag\.tail\.(errno|size|sha256)",
     "stat_errno": r"stat\.errno",
     "pread_errno": r"pread\.errno",
+    "readlink": r"readlink\.(errno|len|sha256|target)",
+    "readlink_errno": r"readlink\.\d+\.errno",
+    "lookup_nofollow": r"lookup\.(errno|is_link|mode)",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
@@ -91,10 +101,11 @@ REL_KEY = {
 BASIS = {"contract", "measurement", "cross-image"}
 SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
                "readdir_ino", "readdir_small", "lookup", "pread",
-               "read_empty", "frag_smoke", "frag_read", "frag_tail"}
+               "read_empty", "frag_smoke", "frag_read", "frag_tail",
+               "stat_nofollow", "lookup_nofollow"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
-          "EOVERFLOW"}
+          "EOVERFLOW", "EILSEQ"}
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}$")
 ROW_RE = re.compile(r"([A-Z]+)-(\d+)$")
@@ -257,6 +268,20 @@ def main():
             if parts[-1] != expected_errno:
                 problems.append("%s: op suffix %r != errno %r" %
                                 (case_id, parts[-1], expected_errno))
+        if word == "readlink":
+            if len(parts) == 3 and expected_errno != "0":
+                problems.append("%s: readlink without an errno arg needs "
+                                "errno 0" % case_id)
+            if len(parts) == 4:
+                if expected_errno == "0":
+                    problems.append("%s: readlink errno arg needs a failing "
+                                    "errno" % case_id)
+                if parts[3] != expected_errno:
+                    problems.append("%s: readlink arg %r != errno %r" %
+                                    (case_id, parts[3], expected_errno))
+        if word == "readlink_errno" and expected_errno == "0":
+            problems.append("%s: readlink_errno needs a failing errno" %
+                            case_id)
 
         if not result or not anchor or not basis:
             problems.append("%s: empty result, anchor or basis" % case_id)
@@ -266,6 +291,7 @@ def main():
     covered = set()
     observed_errnos = {}
     mount_errno_rows = set()
+    readlink_errno_rows = {}
     for row in expects:
         case_id, key, cmp_value, value = row[0], row[1], row[2], row[3]
         covered.add(case_id)
@@ -280,7 +306,10 @@ def main():
         if cmp_value == "eq":
             if key == "mount_errno.errno":
                 mount_errno_rows.add(case_id)
-            if key.endswith(".errno") or word == "erofs":
+            if word == "readlink_errno":
+                readlink_errno_rows.setdefault(case_id, []).append(value)
+            if (key.endswith(".errno") or word == "erofs") and \
+                    word != "readlink_errno":
                 observed_errnos.setdefault(case_id, []).append((key, value))
             if word not in KEY_RE:
                 problems.append("%s: no key rule for op %r" %
@@ -303,6 +332,14 @@ def main():
             if value != expected:
                 problems.append("%s: %s=%r but expected_errno=%r" %
                                 (case_id, key, value, expected))
+
+    # Multi-path readlink_errno: the case's errno is the row's failure class;
+    # at least one path must report it (the other paths may still succeed).
+    for case_id, values in readlink_errno_rows.items():
+        expected = by_id[case_id][4]
+        if expected not in values:
+            problems.append("%s: readlink_errno has no path with %s" %
+                            (case_id, expected))
 
     # R1: every mount_errno case must carry a mount_errno.errno expectation.
     for case_id in sorted(mount_errno_cases):

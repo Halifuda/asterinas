@@ -23,7 +23,7 @@
 
 #include "sqfs_common.h"
 
-#define SQFS_MAX_OP_PARTS 5
+#define SQFS_MAX_OP_PARTS 10
 #define SQFS_READDIR_BUF 8192
 #define SQFS_SMALL_BUF 64
 #define SQFS_PREAD_MAX (1u << 20)
@@ -92,6 +92,8 @@ static void obs_errno(struct sqfs_obs_set *obs, const char *key, int error)
 
 	if (name != NULL)
 		sqfs_obs_add(obs, key, "%s", name);
+	else if (error == EILSEQ)
+		sqfs_obs_add(obs, key, "EILSEQ");
 	else
 		sqfs_obs_add(obs, key, "%d", error);
 }
@@ -332,6 +334,31 @@ static int op_erofs(const char *mount, struct sqfs_obs_set *obs)
 	return 0;
 }
 
+static void emit_stat(struct sqfs_obs_set *obs, const struct stat *status)
+{
+	sqfs_obs_add(obs, "stat.mode", "%u", (unsigned int)status->st_mode);
+	sqfs_obs_add(obs, "stat.size", "%lld", (long long)status->st_size);
+	sqfs_obs_add(obs, "stat.nlink", "%llu",
+		     (unsigned long long)status->st_nlink);
+	sqfs_obs_add(obs, "stat.blocks", "%lld", (long long)status->st_blocks);
+	sqfs_obs_add(obs, "stat.rdev", "%llu",
+		     (unsigned long long)status->st_rdev);
+	sqfs_obs_add(obs, "stat.uid", "%u", (unsigned int)status->st_uid);
+	sqfs_obs_add(obs, "stat.gid", "%u", (unsigned int)status->st_gid);
+	sqfs_obs_add(obs, "stat.atime", "%lld",
+		     (long long)status->st_atim.tv_sec);
+	sqfs_obs_add(obs, "stat.mtime", "%lld",
+		     (long long)status->st_mtim.tv_sec);
+	sqfs_obs_add(obs, "stat.ctime", "%lld",
+		     (long long)status->st_ctim.tv_sec);
+	sqfs_obs_add(obs, "stat.atime_nsec", "%ld",
+		     (long)status->st_atim.tv_nsec);
+	sqfs_obs_add(obs, "stat.mtime_nsec", "%ld",
+		     (long)status->st_mtim.tv_nsec);
+	sqfs_obs_add(obs, "stat.ctime_nsec", "%ld",
+		     (long)status->st_ctim.tv_nsec);
+}
+
 static int op_stat(const char *mount, const char *relative,
 		   struct sqfs_obs_set *obs)
 {
@@ -339,32 +366,32 @@ static int op_stat(const char *mount, const char *relative,
 	struct stat status;
 
 	if (join_path(path, sizeof(path), mount, relative) != 0)
-		return 1;
+		return SQFS_OPS_FAILED;
 	errno = 0;
 	if (stat(path, &status) != 0) {
 		obs_errno(obs, "stat.errno", errno);
 		return 0;
 	}
 	sqfs_obs_add(obs, "stat.errno", "0");
-	sqfs_obs_add(obs, "stat.mode", "%u", (unsigned int)status.st_mode);
-	sqfs_obs_add(obs, "stat.size", "%lld", (long long)status.st_size);
-	sqfs_obs_add(obs, "stat.nlink", "%llu",
-		     (unsigned long long)status.st_nlink);
-	sqfs_obs_add(obs, "stat.blocks", "%lld", (long long)status.st_blocks);
-	sqfs_obs_add(obs, "stat.uid", "%u", (unsigned int)status.st_uid);
-	sqfs_obs_add(obs, "stat.gid", "%u", (unsigned int)status.st_gid);
-	sqfs_obs_add(obs, "stat.atime", "%lld",
-		     (long long)status.st_atim.tv_sec);
-	sqfs_obs_add(obs, "stat.mtime", "%lld",
-		     (long long)status.st_mtim.tv_sec);
-	sqfs_obs_add(obs, "stat.ctime", "%lld",
-		     (long long)status.st_ctim.tv_sec);
-	sqfs_obs_add(obs, "stat.atime_nsec", "%ld",
-		     (long)status.st_atim.tv_nsec);
-	sqfs_obs_add(obs, "stat.mtime_nsec", "%ld",
-		     (long)status.st_mtim.tv_nsec);
-	sqfs_obs_add(obs, "stat.ctime_nsec", "%ld",
-		     (long)status.st_ctim.tv_nsec);
+	emit_stat(obs, &status);
+	return 0;
+}
+
+static int op_stat_nofollow(const char *mount, const char *relative,
+			    struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	errno = 0;
+	if (lstat(path, &status) != 0) {
+		obs_errno(obs, "stat.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "stat.errno", "0");
+	emit_stat(obs, &status);
 	return 0;
 }
 
@@ -996,6 +1023,89 @@ static int op_pread_errno(const char *mount, const char *relative,
 	return 0;
 }
 
+/* ------------------------------------------------------- extended inode ops */
+
+static int op_readlink(const char *mount, const char *relative,
+		       const char *buflen_text, struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char target[SQFS_OBS_VALUE_LEN];
+	char path[SQFS_MAX_PATH];
+	char *buffer;
+	size_t buflen;
+	ssize_t got;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	buflen = (size_t)strtoull(buflen_text, NULL, 0);
+	if (buflen == 0 || buflen > SQFS_PREAD_MAX)
+		return SQFS_OPS_FAILED;
+	buffer = malloc(buflen);
+	if (buffer == NULL)
+		return SQFS_OPS_FAILED;
+	errno = 0;
+	got = readlink(path, buffer, buflen);
+	if (got < 0) {
+		obs_errno(obs, "readlink.errno", errno);
+		free(buffer);
+		return 0;
+	}
+	sqfs_obs_add(obs, "readlink.errno", "0");
+	sqfs_obs_add(obs, "readlink.len", "%zd", got);
+	sqfs_sha256_hex(buffer, (size_t)got, hash);
+	sqfs_obs_add(obs, "readlink.sha256", "%s", hash);
+	if ((size_t)got < sizeof(target)) {
+		memcpy(target, buffer, (size_t)got);
+		target[got] = '\0';
+		sqfs_obs_add(obs, "readlink.target", "%s", target);
+	}
+	free(buffer);
+	return 0;
+}
+
+static int op_readlink_errno(const char *mount, char **parts, int nparts,
+			     struct sqfs_obs_set *obs)
+{
+	char buffer[4096];
+	char key[SQFS_OBS_KEY_LEN];
+	char path[SQFS_MAX_PATH];
+	int index;
+
+	for (index = 1; index < nparts; index++) {
+		ssize_t got;
+
+		if (join_path(path, sizeof(path), mount, parts[index]) != 0)
+			return SQFS_OPS_FAILED;
+		errno = 0;
+		got = readlink(path, buffer, sizeof(buffer));
+		snprintf(key, sizeof(key), "readlink.%d.errno", index - 1);
+		if (got < 0)
+			obs_errno(obs, key, errno);
+		else
+			sqfs_obs_add(obs, key, "0");
+	}
+	return 0;
+}
+
+static int op_lookup_nofollow(const char *mount, const char *relative,
+			      struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	errno = 0;
+	if (lstat(path, &status) != 0) {
+		obs_errno(obs, "lookup.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "lookup.errno", "0");
+	sqfs_obs_add(obs, "lookup.is_link", "%d", S_ISLNK(status.st_mode));
+	sqfs_obs_add(obs, "lookup.mode", "%u", (unsigned int)status.st_mode);
+	return 0;
+}
+
 /* --------------------------------------------------------------- dispatch */
 
 int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
@@ -1068,6 +1178,20 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "pread_errno") == 0)
 		return nparts == 3 ? op_pread_errno(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "stat_nofollow") == 0)
+		return nparts == 2 ? op_stat_nofollow(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readlink") == 0)
+		return (nparts == 3 || nparts == 4) ?
+			       op_readlink(mount, parts[1], parts[2], obs) :
+			       SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readlink_errno") == 0)
+		return (nparts >= 2 && nparts <= 9) ?
+			       op_readlink_errno(mount, parts, nparts, obs) :
+			       SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "lookup_nofollow") == 0)
+		return nparts == 2 ? op_lookup_nofollow(mount, parts[1], obs) :
 				     SQFS_OPS_BAD_ARITY;
 	return SQFS_OPS_UNKNOWN;
 }
