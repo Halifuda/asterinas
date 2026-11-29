@@ -29,9 +29,9 @@
 //! It is never held while the image is read, while a block is decompressed, or
 //! while anything waits.
 //!
-//! A caller that finds a key being filled waits on that entry's completion queue
-//! with no lock held, and rechecks the key under the lock each time it wakes, so a
-//! fill that publishes between the lookup and the wait is not missed.
+//! A caller that finds a key being filled waits on the queue of that fill with no
+//! lock held, and returns to the lookup each time it wakes, so it sees a publish,
+//! a failure, or a newer filler that owns a different queue.
 //! The filler changes the entry's state under the lock and wakes the queue after
 //! releasing it, in that order, because waking first would let a woken caller see
 //! the old state and wait again.
@@ -307,11 +307,16 @@ impl DataCache {
             };
             if let Some(wait_queue) = filling_queue {
                 drop(inner);
-                // Recheck under the lock after each wake: a fill that publishes in between
-                // is not missed.
+                // Return to the loop when this fill ends or another filler takes the key;
+                // waiting here again would sleep on a queue the new filler never wakes.
                 wait_queue.wait_until(|| {
                     let inner = self.inner.lock();
-                    (!matches!(inner.entries.get(&key), Some(CacheEntry::Filling(_)))).then_some(())
+                    match inner.entries.get(&key) {
+                        Some(CacheEntry::Filling(current)) if Arc::ptr_eq(current, &wait_queue) => {
+                            None
+                        }
+                        _ => Some(()),
+                    }
                 });
                 continue;
             }
