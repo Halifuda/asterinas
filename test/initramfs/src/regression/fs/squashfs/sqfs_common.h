@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #include "sqfs_ops.h"
+#include "sqfs_sha256.h"
 
 /*
  * Case table, image manifest, device matching and per-case comparison.
@@ -19,7 +20,6 @@
 #define SQFS_MAX_LINE 1024
 #define SQFS_CASE_ID_LEN 32
 #define SQFS_IMAGE_NAME_LEN 128
-#define SQFS_SHA256_HEX_LEN 65
 #define SQFS_FIELD_LEN 256
 #define SQFS_DETAIL_LEN 512
 
@@ -78,8 +78,6 @@ int sqfs_runner_scan_devices(struct sqfs_runner *runner);
 int sqfs_run_case(struct sqfs_runner *runner, struct sqfs_case *case_row);
 const char *sqfs_case_detail(const struct sqfs_runner *runner);
 void sqfs_runner_fini(struct sqfs_runner *runner);
-void sqfs_sha256_hex(const void *data, size_t length,
-		     char out[SQFS_SHA256_HEX_LEN]);
 const char *sqfs_errno_name(int error);
 int sqfs_errno_value(const char *name);
 

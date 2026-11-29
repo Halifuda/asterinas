@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "sqfs_common.h"
+#include "sqfs_sha256.h"
 
 #define SQFS_MAX_OP_PARTS 10
 #define SQFS_READDIR_BUF 8192
@@ -3046,10 +3047,244 @@ static int op_lookup_nofollow(const char *mount, const char *relative,
 
 /* --------------------------------------------------------------- dispatch */
 
+typedef int (*sqfs_op_handler)(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs);
+
+#define SQFS_ENTRY1(fn)                                                    \
+	static int fn##_entry(const char *mount, char **parts, int nparts, \
+			      struct sqfs_obs_set *obs)                    \
+	{                                                                  \
+		(void)parts;                                               \
+		(void)nparts;                                              \
+		return fn(mount, obs);                                     \
+	}
+
+#define SQFS_ENTRY2(fn)                                                    \
+	static int fn##_entry(const char *mount, char **parts, int nparts, \
+			      struct sqfs_obs_set *obs)                    \
+	{                                                                  \
+		(void)nparts;                                              \
+		return fn(mount, parts[1], obs);                           \
+	}
+
+SQFS_ENTRY1(op_mount_smoke)
+SQFS_ENTRY1(op_erofs)
+SQFS_ENTRY1(op_name_too_long)
+SQFS_ENTRY2(op_stat)
+SQFS_ENTRY2(op_statfs)
+SQFS_ENTRY2(op_readdir)
+SQFS_ENTRY2(op_readdir_dot)
+SQFS_ENTRY2(op_readdir_ino)
+SQFS_ENTRY2(op_readdir_small)
+SQFS_ENTRY2(op_lookup)
+SQFS_ENTRY2(op_read)
+SQFS_ENTRY2(op_names)
+SQFS_ENTRY2(op_special_read)
+SQFS_ENTRY2(op_read_empty)
+SQFS_ENTRY2(op_stat_nofollow)
+SQFS_ENTRY2(op_lookup_nofollow)
+
+static int op_lookup_errno_entry(const char *mount, char **parts, int nparts,
+				 struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_lookup_errno(mount, parts[1], obs);
+}
+
+static int op_pread_entry(const char *mount, char **parts, int nparts,
+			  struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_pread(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_xattr_list_entry(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_xattr_list(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_xattr_remove_entry(const char *mount, char **parts, int nparts,
+				 struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_xattr_remove(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_readdir_errno_entry(const char *mount, char **parts, int nparts,
+				  struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_readdir_errno(mount, parts[1], parts[2], obs);
+}
+
+static int op_frag_tail_entry(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_frag_tail(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_mmap_tail_entry(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_mmap_tail(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_xattr_get_entry(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_xattr_get(mount, parts[1], parts[2], parts[3], parts[4], obs);
+}
+
+static int op_xattr_set_entry(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_xattr_set(mount, parts[1], parts[2], parts[3], parts[4], obs);
+}
+
+static int op_stat_errno_entry(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_stat_errno(mount, parts[1], obs);
+}
+
+static int op_pread_errno_at_entry(const char *mount, char **parts, int nparts,
+				   struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_pread_errno(mount, parts[1], parts[2], "1", obs);
+}
+
+static int op_seekdir_entry(const char *mount, char **parts, int nparts,
+			    struct sqfs_obs_set *obs)
+{
+	if (nparts == 3)
+		return op_seekdir(mount, parts[1], parts[2], NULL, obs);
+	return op_seekdir(mount, parts[1], parts[2], parts[3], obs);
+}
+
+static int op_read_errno_entry(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs)
+{
+	if (nparts == 2)
+		return op_read_errno(mount, parts[1], "0", obs);
+	return op_read_errno(mount, parts[1], parts[2], obs);
+}
+
+static int op_readlink_entry(const char *mount, char **parts, int nparts,
+			     struct sqfs_obs_set *obs)
+{
+	(void)nparts;
+	return op_readlink(mount, parts[1], parts[2], obs);
+}
+
+static int op_readlink_errno_entry(const char *mount, char **parts, int nparts,
+				   struct sqfs_obs_set *obs)
+{
+	return op_readlink_errno(mount, parts, nparts, obs);
+}
+
+static int op_frag_smoke_entry(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs)
+{
+	return op_frag_smoke(mount, parts, nparts, obs);
+}
+
+static int op_frag_read_entry(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	return op_frag_read(mount, parts, nparts, obs);
+}
+
+static int op_pread_errno_entry(const char *mount, char **parts, int nparts,
+				struct sqfs_obs_set *obs)
+{
+	if (nparts == 3)
+		return op_pread_errno(mount, parts[1], "0", "1", obs);
+	if (nparts == 5)
+		return op_pread_errno(mount, parts[1], parts[2], parts[3], obs);
+	return SQFS_OPS_BAD_ARITY;
+}
+
+static int op_concurrency_entry(const char *mount, char **parts, int nparts,
+				struct sqfs_obs_set *obs)
+{
+	if (strcmp(parts[1], "same") == 0)
+		return op_concurrent_same(mount, parts, nparts, obs);
+	if (strcmp(parts[1], "diff") == 0)
+		return op_concurrent_diff(mount, parts, nparts, obs);
+	if (strcmp(parts[1], "readdir") == 0)
+		return op_concurrent_readdir(mount, parts, nparts, obs);
+	if (strcmp(parts[1], "mixed") == 0)
+		return op_concurrent_mixed(mount, parts, nparts, obs);
+	if (strcmp(parts[1], "cold") == 0)
+		return op_concurrent_cold(mount, parts, nparts, obs);
+	return SQFS_OPS_BAD_ARITY;
+}
+
+static int op_bad_entry(const char *mount, char **parts, int nparts,
+			struct sqfs_obs_set *obs)
+{
+	return op_bad(mount, parts, nparts, obs);
+}
+
+struct sqfs_op_row {
+	const char *name;
+	int min_parts;
+	int max_parts;
+	sqfs_op_handler handler;
+};
+
+static const struct sqfs_op_row SQFS_OPS[] = {
+	{ "mount_smoke", 1, 1, op_mount_smoke_entry },
+	{ "erofs", 1, 1, op_erofs_entry },
+	{ "stat", 2, 2, op_stat_entry },
+	{ "statfs", 2, 2, op_statfs_entry },
+	{ "readdir", 2, 2, op_readdir_entry },
+	{ "readdir_dot", 2, 2, op_readdir_dot_entry },
+	{ "readdir_ino", 2, 2, op_readdir_ino_entry },
+	{ "readdir_small", 2, 2, op_readdir_small_entry },
+	{ "lookup", 2, 2, op_lookup_entry },
+	{ "lookup_errno", 3, 3, op_lookup_errno_entry },
+	{ "name_too_long", 1, 1, op_name_too_long_entry },
+	{ "pread", 4, 4, op_pread_entry },
+	{ "read", 2, 2, op_read_entry },
+	{ "read_errno", 2, 3, op_read_errno_entry },
+	{ "seekdir", 3, 4, op_seekdir_entry },
+	{ "list", 4, 4, op_xattr_list_entry },
+	{ "get", 5, 5, op_xattr_get_entry },
+	{ "set", 5, 5, op_xattr_set_entry },
+	{ "remove", 4, 4, op_xattr_remove_entry },
+	{ "names", 2, 2, op_names_entry },
+	{ "special_read", 2, 2, op_special_read_entry },
+	{ "pread_errno_at", 4, 4, op_pread_errno_at_entry },
+	{ "readdir_errno", 4, 4, op_readdir_errno_entry },
+	{ "concurrency", 2, 7, op_concurrency_entry },
+	{ "bad", 7, 7, op_bad_entry },
+	{ "read_empty", 2, 2, op_read_empty_entry },
+	{ "frag_smoke", 2, 5, op_frag_smoke_entry },
+	{ "frag_read", 2, 5, op_frag_read_entry },
+	{ "frag_tail", 4, 4, op_frag_tail_entry },
+	{ "stat_errno", 3, 3, op_stat_errno_entry },
+	{ "pread_errno", 3, 5, op_pread_errno_entry },
+	{ "mmap_tail", 4, 4, op_mmap_tail_entry },
+	{ "stat_nofollow", 2, 2, op_stat_nofollow_entry },
+	{ "readlink", 3, 4, op_readlink_entry },
+	{ "readlink_errno", 2, 9, op_readlink_errno_entry },
+	{ "lookup_nofollow", 2, 2, op_lookup_nofollow_entry },
+};
+
 int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 {
 	char buffer[SQFS_OP_LEN];
 	char *parts[SQFS_MAX_OP_PARTS];
+	size_t index;
 	int nparts;
 	int written;
 
@@ -3060,151 +3295,15 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 	if (nparts <= 0)
 		return SQFS_OPS_UNKNOWN;
 
-	if (strcmp(parts[0], "mount_smoke") == 0)
-		return nparts == 1 ? op_mount_smoke(mount, obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "erofs") == 0)
-		return nparts == 1 ? op_erofs(mount, obs) : SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "stat") == 0)
-		return nparts == 2 ? op_stat(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "statfs") == 0)
-		return nparts == 2 ? op_statfs(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readdir") == 0)
-		return nparts == 2 ? op_readdir(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readdir_dot") == 0)
-		return nparts == 2 ? op_readdir_dot(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readdir_ino") == 0)
-		return nparts == 2 ? op_readdir_ino(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readdir_small") == 0)
-		return nparts == 2 ? op_readdir_small(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "lookup") == 0)
-		return nparts == 2 ? op_lookup(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "lookup_errno") == 0)
-		return nparts == 3 ? op_lookup_errno(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "name_too_long") == 0)
-		return nparts == 1 ? op_name_too_long(mount, obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "pread") == 0)
-		return nparts == 4 ? op_pread(mount, parts[1], parts[2],
-					      parts[3], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "read") == 0)
-		return nparts == 2 ? op_read(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "read_errno") == 0) {
-		if (nparts == 2)
-			return op_read_errno(mount, parts[1], "0", obs);
-		if (nparts == 3)
-			return op_read_errno(mount, parts[1], parts[2], obs);
-		return SQFS_OPS_BAD_ARITY;
-	}
-	if (strcmp(parts[0], "seekdir") == 0) {
-		if (nparts == 3)
-			return op_seekdir(mount, parts[1], parts[2], NULL, obs);
-		if (nparts == 4)
-			return op_seekdir(mount, parts[1], parts[2], parts[3],
-					  obs);
-		return SQFS_OPS_BAD_ARITY;
-	}
-	if (strcmp(parts[0], "list") == 0)
-		return nparts == 4 ? op_xattr_list(mount, parts[1], parts[2],
-						   parts[3], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "get") == 0)
-		return nparts == 5 ? op_xattr_get(mount, parts[1], parts[2],
-						  parts[3], parts[4], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "set") == 0)
-		return nparts == 5 ? op_xattr_set(mount, parts[1], parts[2],
-						  parts[3], parts[4], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "remove") == 0)
-		return nparts == 4 ? op_xattr_remove(mount, parts[1], parts[2],
-						     parts[3], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "names") == 0)
-		return nparts == 2 ? op_names(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "special_read") == 0)
-		return nparts == 2 ? op_special_read(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "pread_errno_at") == 0)
-		return nparts == 4 ? op_pread_errno(mount, parts[1], parts[2],
-						    "1", obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readdir_errno") == 0)
-		return nparts == 4 ? op_readdir_errno(mount, parts[1], parts[2],
-						      obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "concurrency") == 0) {
-		if (nparts < 2)
+	for (index = 0; index < sizeof(SQFS_OPS) / sizeof(SQFS_OPS[0]);
+	     index++) {
+		const struct sqfs_op_row *row = &SQFS_OPS[index];
+
+		if (strcmp(parts[0], row->name) != 0)
+			continue;
+		if (nparts < row->min_parts || nparts > row->max_parts)
 			return SQFS_OPS_BAD_ARITY;
-		if (strcmp(parts[1], "same") == 0)
-			return op_concurrent_same(mount, parts, nparts, obs);
-		if (strcmp(parts[1], "diff") == 0)
-			return op_concurrent_diff(mount, parts, nparts, obs);
-		if (strcmp(parts[1], "readdir") == 0)
-			return op_concurrent_readdir(mount, parts, nparts, obs);
-		if (strcmp(parts[1], "mixed") == 0)
-			return op_concurrent_mixed(mount, parts, nparts, obs);
-		if (strcmp(parts[1], "cold") == 0)
-			return op_concurrent_cold(mount, parts, nparts, obs);
-		return SQFS_OPS_BAD_ARITY;
+		return row->handler(mount, parts, nparts, obs);
 	}
-	if (strcmp(parts[0], "bad") == 0)
-		return nparts == 7 ? op_bad(mount, parts, nparts, obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "read_empty") == 0)
-		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "frag_smoke") == 0)
-		return (nparts >= 2 && nparts <= 5) ?
-			       op_frag_smoke(mount, parts, nparts, obs) :
-			       SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "frag_read") == 0)
-		return (nparts >= 2 && nparts <= 5) ?
-			       op_frag_read(mount, parts, nparts, obs) :
-			       SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "frag_tail") == 0)
-		return nparts == 4 ? op_frag_tail(mount, parts[1], parts[2],
-						  parts[3], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "stat_errno") == 0)
-		return nparts == 3 ? op_stat_errno(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "pread_errno") == 0) {
-		if (nparts == 3)
-			return op_pread_errno(mount, parts[1], "0", "1", obs);
-		if (nparts == 5)
-			return op_pread_errno(mount, parts[1], parts[2],
-					      parts[3], obs);
-		return SQFS_OPS_BAD_ARITY;
-	}
-	if (strcmp(parts[0], "mmap_tail") == 0)
-		return nparts == 4 ? op_mmap_tail(mount, parts[1], parts[2],
-						  parts[3], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "stat_nofollow") == 0)
-		return nparts == 2 ? op_stat_nofollow(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readlink") == 0)
-		return (nparts == 3 || nparts == 4) ?
-			       op_readlink(mount, parts[1], parts[2], obs) :
-			       SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "readlink_errno") == 0)
-		return (nparts >= 2 && nparts <= 9) ?
-			       op_readlink_errno(mount, parts, nparts, obs) :
-			       SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "lookup_nofollow") == 0)
-		return nparts == 2 ? op_lookup_nofollow(mount, parts[1], obs) :
-				     SQFS_OPS_BAD_ARITY;
 	return SQFS_OPS_UNKNOWN;
 }

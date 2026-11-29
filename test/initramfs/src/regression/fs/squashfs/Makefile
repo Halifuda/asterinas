@@ -5,12 +5,13 @@
 EXTRA_C_FLAGS := -static -lpthread
 
 # Shared code is linked into each group binary, not built as an executable.
-C_OBJS_FILTER := sqfs_common sqfs_ops
+C_OBJS_FILTER := sqfs_common sqfs_ops sqfs_sha256
 
 include ../../common/Makefile
 
 SQFS_SHARED_OBJS := $(OBJ_OUTPUT_DIR)/sqfs_common.o \
-	$(OBJ_OUTPUT_DIR)/sqfs_ops.o
+	$(OBJ_OUTPUT_DIR)/sqfs_ops.o \
+	$(OBJ_OUTPUT_DIR)/sqfs_sha256.o
 
 # Every *_test.c is a group binary and every cases_*/expect_*.tsv is a runtime
 # input; the wildcards keep adding a group to a one-line change.
