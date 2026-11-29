@@ -233,7 +233,8 @@ impl DataCache {
     /// The key's expected length is the mount's block size, so the entry keeps
     /// whatever length the block decoded to; a reader checks its own slice against
     /// that length rather than against the block size.
-    /// A zero stored length names no stored block and is an error, not an empty block.
+    /// A zero stored length names no stored block: `fetch` asserts it away, and a
+    /// fragment entry that carried one is rejected before it reaches `fetch_fragment`.
     /// Only the decoded-length rule differs from `fetch`; the fill and reclaim path is shared.
     pub(in squashfs) fn fetch_fragment(
         &self,
@@ -267,9 +268,7 @@ impl DataCache {
         is_uncompressed: bool,
         expected: ExpectedLength,
     ) -> Result<BlockHold<'_>> {
-        if stored_len == 0 {
-            return_errno_with_message!(Errno::EIO, "the stored block holds no bytes");
-        }
+        debug_assert!(stored_len > 0, "a sparse block has no stored bytes");
         if stored_len > self.block_size {
             return_errno_with_message!(
                 Errno::EIO,

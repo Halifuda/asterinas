@@ -347,10 +347,14 @@ impl MetaEntry {
         data_block_start: ImageOffset,
         inode_table_start: ImageOffset,
     ) -> Option<Self> {
-        debug_assert!(position.block_position() >= inode_table_start);
-        let inode_table_offset = position.block_position().checked_sub(inode_table_start)?;
+        debug_assert!(
+            position.block_position() >= inode_table_start,
+            "a point lies at or after the inode table"
+        );
+        let inode_table_offset = position.block_position() - inode_table_start;
         let inode_table_offset = u32::try_from(inode_table_offset).ok()?;
-        let in_block_offset = u16::try_from(position.in_block_offset()).ok()?;
+        let in_block_offset =
+            u16::try_from(position.in_block_offset()).expect("an in-block offset is below 8192");
         Some(Self {
             data_block_start,
             inode_table_offset,

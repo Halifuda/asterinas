@@ -91,12 +91,8 @@ impl FragmentTable {
             );
         }
 
-        let index_len = usize::try_from(index_len).map_err(|_| {
-            Error::with_message(
-                Errno::EINVAL,
-                "the fragment index table does not fit in memory",
-            )
-        })?;
+        let index_len = usize::try_from(index_len)
+            .expect("one index position per 8192 fragment bytes fits usize");
         let mut bytes = vec![0u8; index_len];
         image.read_exact_at(fragment_table_start, &mut bytes)?;
 
@@ -135,12 +131,10 @@ impl FragmentTable {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<FragmentBlockDescriptor> {
-        if fragment_index >= self.count {
-            return_errno_with_message!(
-                Errno::EIO,
-                "the fragment index is past the fragment table's count"
-            );
-        }
+        debug_assert!(
+            fragment_index < self.count,
+            "the record's fragment index was bounded at read"
+        );
 
         let entry_index = fragment_index as usize;
         let block_index = entry_index / FRAGMENT_ENTRIES_PER_BLOCK;

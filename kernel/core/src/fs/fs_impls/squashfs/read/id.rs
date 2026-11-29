@@ -121,9 +121,10 @@ impl IdTable {
         cache: &MetadataCache,
         decompressor: &Decompressor,
     ) -> Result<u32> {
-        if index >= self.count {
-            return_errno_with_message!(Errno::EINVAL, "the id index is past the id table's count");
-        }
+        debug_assert!(
+            index < self.count,
+            "the record's id index was bounded at read"
+        );
 
         let byte_offset = usize::from(index) * ID_VALUE_SIZE;
         let block_index = byte_offset / METADATA_BLOCK_SIZE;

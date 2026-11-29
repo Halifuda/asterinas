@@ -11,7 +11,7 @@
 //! PageCacheBackend::read_page_async(idx, page)
 //!   |
 //!   +- ... side: page already up to date -> the page cache answers, this code is not reached
-//!   +- idx >= ceil(size / PAGE_SIZE) -> EINVAL
+//!   +- ... side: idx < ceil(size / PAGE_SIZE) is asserted
 //!   |
 //!   v
 //! record().file() -> FileBody (file body, block list start)

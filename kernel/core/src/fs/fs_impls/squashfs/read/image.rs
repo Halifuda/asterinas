@@ -63,9 +63,7 @@ impl Image {
 
     /// Caller: Image::open, MetadataCache::fetch, DataCache::fetch, IdTable::load. Callee: none.
     pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
-        let offset = usize::try_from(position).map_err(|_| {
-            Error::with_message(Errno::EIO, "the image position does not fit in memory")
-        })?;
+        let offset = usize::try_from(position).expect("a 64-bit target holds every image offset");
         let end = position.checked_add(out.len() as u64).ok_or_else(|| {
             Error::with_message(Errno::EIO, "the image read overflows its position")
         })?;

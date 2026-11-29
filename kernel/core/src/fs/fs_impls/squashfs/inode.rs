@@ -529,11 +529,6 @@ impl SquashfsInode {
         if self.type_impl().is_directory() {
             return_errno_with_message!(Errno::EISDIR, "a directory has no file content");
         }
-        debug_assert!(
-            self.type_impl().is_regular_file(),
-            "a constructed inode is a directory or a regular file"
-        );
-
         if writer.avail() == 0 {
             return Ok(0);
         }
@@ -542,6 +537,11 @@ impl SquashfsInode {
         if offset >= size {
             return Ok(0);
         }
+
+        debug_assert!(
+            self.type_impl().is_regular_file(),
+            "an inode with content is a regular file"
+        );
 
         let read_len = writer.avail().min(size - offset);
         writer.limit(read_len);
@@ -757,9 +757,10 @@ impl PageCacheBackend for SquashfsInode {
         let fs = self.mount();
         let block_size = fs.image().super_block().block_size();
         let file_size = file.file_size() as usize;
-        if idx >= file_size.div_ceil(PAGE_SIZE) {
-            return_errno_with_message!(Errno::EINVAL, "the page index is past the file");
-        }
+        debug_assert!(
+            idx < file_size.div_ceil(PAGE_SIZE),
+            "the page cache asks for a page inside the file"
+        );
 
         let page_start = idx * PAGE_SIZE;
         let block = page_start / block_size;
