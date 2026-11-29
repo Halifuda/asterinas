@@ -32,6 +32,11 @@
 #    serials "vsqfs" or "vsqfs0"..."vsqfsN").
 #  - SQUASHFS_TEST_IMAGE: legacy single-image form, folded into the list when
 #    SQUASHFS_TEST_IMAGES is empty.
+#  - SQUASHFS_IMAGES: "off" turns the default image list off; any other value
+#    keeps it.
+#  - Default source: when SQUASHFS_TEST_IMAGES is empty and SQUASHFS_IMAGES is
+#    not "off", attach the images listed one absolute path per line in
+#    ./test/initramfs/build/squashfs-images/ci.list, if that file exists.
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -47,8 +52,15 @@ CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
 SQUASHFS_TEST_IMAGE=${SQUASHFS_TEST_IMAGE:-}
 SQUASHFS_TEST_IMAGES=${SQUASHFS_TEST_IMAGES:-}
+SQUASHFS_IMAGES=${SQUASHFS_IMAGES:-on}
 if [ -z "$SQUASHFS_TEST_IMAGES" ] && [ -n "$SQUASHFS_TEST_IMAGE" ]; then
     SQUASHFS_TEST_IMAGES=$SQUASHFS_TEST_IMAGE
+fi
+# The CI subset is attached by default so that a plain `make run_kernel
+# AUTO_TEST=regression` exercises it; an explicit list above wins.
+SQUASHFS_CI_LIST=./test/initramfs/build/squashfs-images/ci.list
+if [ -z "$SQUASHFS_TEST_IMAGES" ] && [ "$SQUASHFS_IMAGES" != "off" ] && [ -f "$SQUASHFS_CI_LIST" ]; then
+    SQUASHFS_TEST_IMAGES=$(paste -sd: "$SQUASHFS_CI_LIST")
 fi
 SQUASHFS_IMAGE_ARGS=()
 if [ -n "$SQUASHFS_TEST_IMAGES" ]; then

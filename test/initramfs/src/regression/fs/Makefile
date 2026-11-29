@@ -13,6 +13,7 @@ SUBDIRS := \
 	pseudofs \
 	ramfs \
 	rename \
+	squashfs \
 	statx \
 	symlink \
 	sync \

@@ -128,6 +128,13 @@ runs:
         echo "Executing: $CMD"
         eval $CMD
 
+        # The squashfs CI subset must actually run: a missing image list would
+        # only print SKIP, so require the aggregate line with the expected count.
+        if [[ "${{ inputs.auto_test }}" == "regression" && "${{ inputs.intel_tdx }}" != "true" ]]; then
+          expected=$(cat test/initramfs/build/squashfs-images/ci.expected)
+          grep -Eq "^SQUASHFS RESULT pass=${expected} fail=0 " qemu.log
+        fi
+
     - name: Run OSDK tests
       if: ${{ inputs.auto_test == 'osdk' }}
       shell: bash

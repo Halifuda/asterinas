@@ -167,6 +167,9 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 
 ./ramfs/readdir
 
+echo "Start squashfs fs test......"
+./squashfs/run_test.sh
+
 ./rename/permission
 ./rename/same_inode
 
