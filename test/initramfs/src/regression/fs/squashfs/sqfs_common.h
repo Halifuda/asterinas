@@ -12,7 +12,7 @@
  * This translation unit never includes test.h and never defines FN_*.
  */
 
-#define SQFS_MAX_CASES 256
+#define SQFS_MAX_CASES 512
 #define SQFS_MAX_IMAGES 128
 #define SQFS_MAX_EXPECTS 2048
 #define SQFS_MAX_PATH 512

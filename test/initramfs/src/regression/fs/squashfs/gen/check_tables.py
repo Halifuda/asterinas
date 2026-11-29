@@ -61,6 +61,8 @@ OPS = {
     "special_read": 2,
     "pread_errno_at": 4,
     "readdir_errno": 4,
+    "concurrency": (3, 4, 6),
+    "bad": 7,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -119,6 +121,11 @@ KEY_RE = {
     "pread_errno_at": r"pread\.errno",
     "readdir_errno":
     r"(readdir_errno\.errno|entries|ent\d+\.name)",
+    "concurrency":
+    r"concurrency\.(errno|ok|size|sha256|probe_one|probe_cross|probe_eof|"
+    r"count|names_sha256|item\d+\.(sha256|size)|read\d+\.(sha256|size)|"
+    r"seek\d+\.count|range\d+\.sha256|full_(sha256|size))",
+    "bad": r"bad\.(errno|eio_threads|retry_errno|good\.(sha256|size))",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
@@ -134,7 +141,7 @@ SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
                "readdir_ino", "readdir_small", "lookup", "pread", "read",
                "seekdir", "read_empty", "frag_smoke", "frag_read",
                "frag_tail", "lookup_nofollow",
-               "mmap_tail", "names"}
+               "mmap_tail", "names", "concurrency"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
           "EOVERFLOW", "EILSEQ", "ERANGE", "ENODATA", "EOPNOTSUPP"}

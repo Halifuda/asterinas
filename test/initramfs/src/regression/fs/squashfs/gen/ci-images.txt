@@ -12,3 +12,5 @@ two_basic.sqfs
 four_mixed.sqfs
 four_no_xattr.sqfs
 seven_xattr_ref_out.sqfs
+six_128k.sqfs
+six_bad.sqfs

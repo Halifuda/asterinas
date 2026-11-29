@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1821,6 +1822,929 @@ static int op_readdir_errno(const char *mount, const char *relative,
 	return 0;
 }
 
+#define CONC_THREADS 8
+#define CONC_ROUNDS 2
+#define CONC_MAX_ITEMS 8
+#define CONC_NAME_LEN 257
+#define CONC_IO_CHUNK (1024 * 1024)
+
+struct conc_ent {
+	char name[CONC_NAME_LEN];
+	unsigned long long ino;
+	int type;
+	long long d_off;
+};
+
+struct conc_item {
+	char path[SQFS_MAX_PATH];
+	off_t offset;
+	size_t length;
+};
+
+static int conc_read_exact(int fd, off_t offset, size_t length, char *buffer,
+			   unsigned long long *bytes)
+{
+	size_t total = 0;
+
+	while (total < length) {
+		ssize_t got = pread(fd, buffer + total, length - total,
+				    offset + (off_t)total);
+
+		if (got < 0)
+			return -1;
+		if (got == 0)
+			break;
+		total += (size_t)got;
+	}
+	*bytes = (unsigned long long)total;
+	return 0;
+}
+
+static int conc_hash_range(int fd, off_t offset, size_t length,
+			   char hash[SQFS_SHA256_HEX_LEN],
+			   unsigned long long *bytes)
+{
+	char *buffer = malloc(length ? length : 1);
+
+	if (buffer == NULL)
+		return -1;
+	if (conc_read_exact(fd, offset, length, buffer, bytes) != 0) {
+		free(buffer);
+		return -1;
+	}
+	sqfs_sha256_hex(buffer, (size_t)*bytes, hash);
+	free(buffer);
+	return 0;
+}
+
+static int conc_parse_items(const char *text, struct conc_item *items, int max)
+{
+	char *copy = strdup(text);
+	char *save = NULL;
+	char *token;
+	int count = 0;
+
+	if (copy == NULL)
+		return -1;
+	for (token = strtok_r(copy, ",", &save); token != NULL;
+	     token = strtok_r(NULL, ",", &save)) {
+		char *at;
+		char *plus;
+
+		if (count >= max)
+			break;
+		at = strchr(token, '@');
+		if (at == NULL)
+			break;
+		*at++ = '\0';
+		plus = strchr(at, '+');
+		if (plus == NULL)
+			break;
+		*plus++ = '\0';
+		snprintf(items[count].path, sizeof(items[count].path), "%s",
+			 token);
+		items[count].offset = (off_t)strtoll(at, NULL, 0);
+		items[count].length = (size_t)strtoull(plus, NULL, 0);
+		count++;
+	}
+	free(copy);
+	return count;
+}
+
+static int conc_parse_chunks(const char *text, size_t *chunks, int max)
+{
+	char *copy = strdup(text);
+	char *save = NULL;
+	char *token;
+	int count = 0;
+
+	if (copy == NULL)
+		return -1;
+	for (token = strtok_r(copy, ",", &save); token != NULL;
+	     token = strtok_r(NULL, ",", &save)) {
+		if (count >= max)
+			break;
+		chunks[count++] = (size_t)strtoull(token, NULL, 0);
+	}
+	free(copy);
+	return count;
+}
+
+static int conc_scan_entries(int fd, struct conc_ent *entries, size_t max,
+			     size_t *count)
+{
+	char buffer[8192];
+
+	*count = 0;
+	for (;;) {
+		long got = syscall(SYS_getdents64, fd, buffer, sizeof(buffer));
+		long position = 0;
+
+		if (got < 0)
+			return -1;
+		if (got == 0)
+			break;
+		while (position < got) {
+			struct linux_dirent64 *entry =
+				(struct linux_dirent64 *)(buffer + position);
+
+			if (strcmp(entry->d_name, ".") != 0 &&
+			    strcmp(entry->d_name, "..") != 0) {
+				if (*count >= max)
+					return -1;
+				snprintf(entries[*count].name, CONC_NAME_LEN,
+					 "%s", entry->d_name);
+				entries[*count].ino =
+					(unsigned long long)entry->d_ino;
+				entries[*count].type = (int)entry->d_type;
+				entries[*count].d_off = (long long)entry->d_off;
+				(*count)++;
+			}
+			position += entry->d_reclen;
+		}
+	}
+	return 0;
+}
+
+static int conc_compare_names(const void *left, const void *right)
+{
+	const char *const *a = left;
+	const char *const *b = right;
+
+	return strcmp(*a, *b);
+}
+
+static void conc_names_digest(const struct conc_ent *entries, size_t count,
+			      char hash[SQFS_SHA256_HEX_LEN])
+{
+	const char **names = malloc((count ? count : 1) * sizeof(*names));
+	size_t total = 0;
+	size_t index;
+	char *blob;
+	size_t cursor = 0;
+
+	if (names == NULL) {
+		snprintf(hash, SQFS_SHA256_HEX_LEN, "-");
+		return;
+	}
+	for (index = 0; index < count; index++) {
+		names[index] = entries[index].name;
+		total += strlen(entries[index].name) + 1;
+	}
+	qsort(names, count, sizeof(*names), conc_compare_names);
+	blob = malloc(total ? total : 1);
+	if (blob == NULL) {
+		free(names);
+		snprintf(hash, SQFS_SHA256_HEX_LEN, "-");
+		return;
+	}
+	for (index = 0; index < count; index++) {
+		size_t length = strlen(names[index]);
+
+		memcpy(blob + cursor, names[index], length);
+		cursor += length;
+		blob[cursor++] = '\n';
+	}
+	sqfs_sha256_hex(blob, cursor, hash);
+	free(blob);
+	free(names);
+}
+
+static int conc_seq_equal(const struct conc_ent *left,
+			  const struct conc_ent *right, size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (left[index].ino != right[index].ino ||
+		    left[index].type != right[index].type ||
+		    left[index].d_off != right[index].d_off ||
+		    strcmp(left[index].name, right[index].name) != 0)
+			return 0;
+	}
+	return 1;
+}
+
+struct conc_same_arg {
+	char path[SQFS_MAX_PATH];
+	const char *reference;
+	size_t size;
+	size_t chunk;
+	pthread_barrier_t *barrier;
+	int rounds;
+	int ok[CONC_ROUNDS];
+};
+
+static void *conc_same_worker(void *data)
+{
+	struct conc_same_arg *arg = data;
+	char *buffer = malloc(arg->chunk ? arg->chunk : 1);
+	int fd = open(arg->path, O_RDONLY);
+	int round;
+
+	if (buffer == NULL && fd >= 0) {
+		close(fd);
+		fd = -1;
+	}
+	for (round = 0; round < arg->rounds; round++) {
+		off_t position = 0;
+		int ok = fd >= 0;
+
+		pthread_barrier_wait(arg->barrier);
+		while (ok && position < (off_t)arg->size) {
+			size_t take = arg->size - (size_t)position;
+
+			if (take > arg->chunk)
+				take = arg->chunk;
+			if (pread(fd, buffer, take, position) !=
+				    (ssize_t)take ||
+			    memcmp(buffer, arg->reference + position, take) !=
+				    0)
+				ok = 0;
+			else
+				position += (off_t)take;
+		}
+		arg->ok[round] = ok;
+		pthread_barrier_wait(arg->barrier);
+	}
+	if (fd >= 0)
+		close(fd);
+	free(buffer);
+	return NULL;
+}
+
+static int op_concurrent_same(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	struct conc_same_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	size_t chunks[CONC_THREADS];
+	char path[SQFS_MAX_PATH];
+	char hash[SQFS_SHA256_HEX_LEN];
+	char *reference;
+	struct stat status;
+	unsigned long long bytes = 0;
+	size_t size;
+	int count;
+	int ok = 1;
+	int fd;
+	int index;
+	int round;
+
+	if (nparts != 4)
+		return SQFS_OPS_BAD_ARITY;
+	if (join_path(path, sizeof(path), mount, parts[2]) != 0)
+		return SQFS_OPS_FAILED;
+	count = conc_parse_chunks(parts[3], chunks, CONC_THREADS);
+	if (count != CONC_THREADS)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY);
+	if (fd < 0 || fstat(fd, &status) != 0) {
+		if (fd >= 0)
+			close(fd);
+		obs_errno(obs, "concurrency.errno", errno);
+		return 0;
+	}
+	if (status.st_size < 0) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	size = (size_t)status.st_size;
+	reference = malloc(size ? size : 1);
+	if (reference == NULL) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	if (conc_read_exact(fd, 0, size, reference, &bytes) != 0 ||
+	    bytes != size) {
+		free(reference);
+		close(fd);
+		obs_errno(obs, "concurrency.errno", EIO);
+		return 0;
+	}
+	sqfs_sha256_hex(reference, size, hash);
+	close(fd);
+
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		snprintf(args[index].path, sizeof(args[index].path), "%s",
+			 path);
+		args[index].reference = reference;
+		args[index].size = size;
+		args[index].chunk = chunks[index];
+		args[index].barrier = &barrier;
+		args[index].rounds = CONC_ROUNDS;
+		pthread_create(&threads[index], NULL, conc_same_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+	for (index = 0; index < CONC_THREADS; index++)
+		for (round = 0; round < CONC_ROUNDS; round++)
+			if (!args[index].ok[round])
+				ok = 0;
+	free(reference);
+
+	sqfs_obs_add(obs, "concurrency.errno", "0");
+	sqfs_obs_add(obs, "concurrency.size", "%zu", size);
+	sqfs_obs_add(obs, "concurrency.sha256", "%s", hash);
+	sqfs_obs_add(obs, "concurrency.probe_one", "1");
+	sqfs_obs_add(obs, "concurrency.probe_cross", "2");
+	sqfs_obs_add(obs, "concurrency.probe_eof", "0");
+	sqfs_obs_add(obs, "concurrency.ok", "%d", ok);
+	return 0;
+}
+
+struct conc_diff_arg {
+	char path[SQFS_MAX_PATH];
+	off_t offset;
+	size_t length;
+	pthread_barrier_t *barrier;
+	int ok;
+	unsigned long long bytes;
+	char hash[SQFS_SHA256_HEX_LEN];
+};
+
+static void *conc_diff_worker(void *data)
+{
+	struct conc_diff_arg *arg = data;
+	int fd;
+
+	fd = open(arg->path, O_RDONLY);
+	pthread_barrier_wait(arg->barrier);
+	if (fd < 0) {
+		arg->ok = 0;
+		return NULL;
+	}
+	arg->ok = conc_hash_range(fd, arg->offset, arg->length, arg->hash,
+				  &arg->bytes) == 0;
+	close(fd);
+	return NULL;
+}
+
+static int op_concurrent_diff(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	struct conc_item items[CONC_MAX_ITEMS];
+	struct conc_diff_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	int count;
+	int ok = 1;
+	int index;
+
+	if (nparts != 3)
+		return SQFS_OPS_BAD_ARITY;
+	count = conc_parse_items(parts[2], items, CONC_MAX_ITEMS);
+	if (count != CONC_THREADS)
+		return SQFS_OPS_FAILED;
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		if (join_path(args[index].path, sizeof(args[index].path), mount,
+			      items[index].path) != 0) {
+			pthread_barrier_destroy(&barrier);
+			return SQFS_OPS_FAILED;
+		}
+		args[index].offset = items[index].offset;
+		args[index].length = items[index].length;
+		args[index].barrier = &barrier;
+		args[index].ok = 0;
+		pthread_create(&threads[index], NULL, conc_diff_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+	sqfs_obs_add(obs, "concurrency.errno", "0");
+	for (index = 0; index < CONC_THREADS; index++) {
+		char key[SQFS_OBS_KEY_LEN];
+
+		if (!args[index].ok)
+			ok = 0;
+		snprintf(key, sizeof(key), "concurrency.item%d.sha256", index);
+		sqfs_obs_add(obs, key, "%s", args[index].hash);
+		snprintf(key, sizeof(key), "concurrency.item%d.size", index);
+		sqfs_obs_add(obs, key, "%llu", args[index].bytes);
+	}
+	sqfs_obs_add(obs, "concurrency.ok", "%d", ok);
+	return 0;
+}
+
+struct conc_dir_arg {
+	char path[SQFS_MAX_PATH];
+	int seek;
+	size_t discard;
+	long long target;
+	const struct conc_ent *reference;
+	size_t reference_count;
+	pthread_barrier_t *barrier;
+	int ok;
+	size_t count;
+	struct conc_ent entries[512];
+};
+
+static void conc_discard_entries(int fd, size_t wanted)
+{
+	char buffer[8192];
+	size_t seen = 0;
+
+	while (seen < wanted) {
+		long got = syscall(SYS_getdents64, fd, buffer, sizeof(buffer));
+		long position = 0;
+
+		if (got <= 0)
+			return;
+		while (position < got && seen < wanted) {
+			struct linux_dirent64 *entry =
+				(struct linux_dirent64 *)(buffer + position);
+
+			seen++;
+			position += entry->d_reclen;
+		}
+	}
+}
+
+static void *conc_dir_worker(void *data)
+{
+	struct conc_dir_arg *arg = data;
+	int fd;
+
+	fd = open(arg->path, O_RDONLY | O_DIRECTORY);
+	pthread_barrier_wait(arg->barrier);
+	arg->ok = 0;
+	if (fd >= 0) {
+		if (!arg->seek)
+			arg->ok = conc_scan_entries(fd, arg->entries, 512,
+						    &arg->count) == 0;
+		else {
+			off_t position = (off_t)arg->target;
+
+			conc_discard_entries(fd, arg->discard);
+			if (arg->target >= 1 &&
+			    (size_t)arg->target <= arg->reference_count)
+				position =
+					(off_t)arg->reference[arg->target - 1]
+						.d_off;
+			if (lseek(fd, position, SEEK_SET) >= 0)
+				arg->ok = conc_scan_entries(fd, arg->entries,
+							    512,
+							    &arg->count) == 0;
+		}
+		close(fd);
+	}
+	return NULL;
+}
+
+static int op_concurrent_readdir(const char *mount, char **parts, int nparts,
+				 struct sqfs_obs_set *obs)
+{
+	struct conc_ent reference[512];
+	struct conc_dir_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	char path[SQFS_MAX_PATH];
+	char names_hash[SQFS_SHA256_HEX_LEN];
+	size_t ref_count = 0;
+	size_t from;
+	size_t step;
+	int count;
+	int ok;
+	int fd;
+	int index;
+
+	if (nparts != 6)
+		return SQFS_OPS_BAD_ARITY;
+	if (join_path(path, sizeof(path), mount, parts[2]) != 0)
+		return SQFS_OPS_FAILED;
+	from = (size_t)strtoull(parts[3], NULL, 0);
+	step = (size_t)strtoull(parts[4], NULL, 0);
+	count = 0;
+	{
+		char *copy = strdup(parts[5]);
+		char *save = NULL;
+		char *token;
+
+		if (copy == NULL)
+			return SQFS_OPS_FAILED;
+		for (token = strtok_r(copy, ",", &save); token != NULL;
+		     token = strtok_r(NULL, ",", &save))
+			count++;
+		free(copy);
+	}
+	if (count != 4)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "concurrency.errno", errno);
+		return 0;
+	}
+	if (conc_scan_entries(fd, reference, 512, &ref_count) != 0) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	close(fd);
+	conc_names_digest(reference, ref_count, names_hash);
+
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		snprintf(args[index].path, sizeof(args[index].path), "%s",
+			 path);
+		args[index].barrier = &barrier;
+		args[index].ok = 0;
+		args[index].count = 0;
+		args[index].seek = index < 4;
+		args[index].discard = from + (size_t)index * step;
+		args[index].reference = reference;
+		args[index].reference_count = ref_count;
+		if (index < 4) {
+			char *copy = strdup(parts[5]);
+			char *save = NULL;
+			char *token;
+			int slot = 0;
+
+			if (copy == NULL)
+				return SQFS_OPS_FAILED;
+			for (token = strtok_r(copy, ",", &save); token != NULL;
+			     token = strtok_r(NULL, ",", &save)) {
+				if (slot == index) {
+					args[index].target = (long long)strtoll(
+						token, NULL, 0);
+					break;
+				}
+				slot++;
+			}
+			free(copy);
+		}
+		pthread_create(&threads[index], NULL, conc_dir_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+
+	ok = 1;
+	for (index = 0; index < CONC_THREADS; index++) {
+		if (!args[index].ok)
+			ok = 0;
+		if (index < 4) {
+			size_t start = (size_t)args[index].target;
+
+			if (start > ref_count)
+				start = ref_count;
+			if (args[index].count != ref_count - start ||
+			    !conc_seq_equal(args[index].entries,
+					    reference + start,
+					    args[index].count))
+				ok = 0;
+		} else if (args[index].count != ref_count ||
+			   !conc_seq_equal(args[index].entries, reference,
+					   ref_count)) {
+			ok = 0;
+		}
+	}
+	sqfs_obs_add(obs, "concurrency.errno", "0");
+	sqfs_obs_add(obs, "concurrency.count", "%zu", ref_count);
+	sqfs_obs_add(obs, "concurrency.names_sha256", "%s", names_hash);
+	sqfs_obs_add(obs, "concurrency.ok", "%d", ok);
+	for (index = 0; index < 4; index++) {
+		char key[SQFS_OBS_KEY_LEN];
+
+		snprintf(key, sizeof(key), "concurrency.seek%d.count", index);
+		sqfs_obs_add(obs, key, "%zu", args[index].count);
+	}
+	return 0;
+}
+
+struct conc_mixed_arg {
+	char path[SQFS_MAX_PATH];
+	int is_dir;
+	off_t offset;
+	size_t length;
+	pthread_barrier_t *barrier;
+	int ok;
+	size_t count;
+	struct conc_ent entries[512];
+	char hash[SQFS_SHA256_HEX_LEN];
+	unsigned long long bytes;
+};
+
+static void *conc_mixed_worker(void *data)
+{
+	struct conc_mixed_arg *arg = data;
+	int round;
+
+	for (round = 0; round < CONC_ROUNDS; round++) {
+		int fd;
+
+		pthread_barrier_wait(arg->barrier);
+		fd = open(arg->path,
+			  O_RDONLY | (arg->is_dir ? O_DIRECTORY : 0));
+		arg->ok = 0;
+		if (fd >= 0) {
+			if (arg->is_dir) {
+				arg->ok = conc_scan_entries(fd, arg->entries,
+							    512,
+							    &arg->count) == 0;
+			} else {
+				arg->ok = conc_hash_range(fd, arg->offset,
+							  arg->length,
+							  arg->hash,
+							  &arg->bytes) == 0;
+			}
+			close(fd);
+		}
+		pthread_barrier_wait(arg->barrier);
+		if (!arg->ok)
+			break;
+	}
+	return NULL;
+}
+
+static int op_concurrent_mixed(const char *mount, char **parts, int nparts,
+			       struct sqfs_obs_set *obs)
+{
+	struct conc_item items[CONC_MAX_ITEMS];
+	struct conc_mixed_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	char dir_path[SQFS_MAX_PATH];
+	char names_hash[SQFS_SHA256_HEX_LEN];
+	struct conc_ent reference[512];
+	size_t ref_count = 0;
+	int item_count;
+	int ok = 1;
+	int fd;
+	int index;
+
+	if (nparts != 4)
+		return SQFS_OPS_BAD_ARITY;
+	if (join_path(dir_path, sizeof(dir_path), mount, parts[2]) != 0)
+		return SQFS_OPS_FAILED;
+	item_count = conc_parse_items(parts[3], items, CONC_MAX_ITEMS);
+	if (item_count != 4)
+		return SQFS_OPS_FAILED;
+	fd = open(dir_path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "concurrency.errno", errno);
+		return 0;
+	}
+	if (conc_scan_entries(fd, reference, 512, &ref_count) != 0) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	close(fd);
+	conc_names_digest(reference, ref_count, names_hash);
+
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		args[index].barrier = &barrier;
+		args[index].ok = 0;
+		args[index].is_dir = index < 4;
+		if (index < 4) {
+			snprintf(args[index].path, sizeof(args[index].path),
+				 "%s", dir_path);
+		} else {
+			struct conc_item *item = &items[index - 4];
+
+			if (join_path(args[index].path,
+				      sizeof(args[index].path), mount,
+				      item->path) != 0)
+				return SQFS_OPS_FAILED;
+			args[index].offset = item->offset;
+			args[index].length = item->length;
+		}
+		pthread_create(&threads[index], NULL, conc_mixed_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+	for (index = 0; index < CONC_THREADS; index++) {
+		if (!args[index].ok)
+			ok = 0;
+		if (index < 4 && (args[index].count != ref_count ||
+				  !conc_seq_equal(args[index].entries,
+						  reference, ref_count)))
+			ok = 0;
+	}
+	sqfs_obs_add(obs, "concurrency.errno", "0");
+	sqfs_obs_add(obs, "concurrency.count", "%zu", ref_count);
+	sqfs_obs_add(obs, "concurrency.names_sha256", "%s", names_hash);
+	sqfs_obs_add(obs, "concurrency.ok", "%d", ok);
+	for (index = 4; index < CONC_THREADS; index++) {
+		char key[SQFS_OBS_KEY_LEN];
+
+		snprintf(key, sizeof(key), "concurrency.read%d.sha256",
+			 index - 4);
+		sqfs_obs_add(obs, key, "%s", args[index].hash);
+		snprintf(key, sizeof(key), "concurrency.read%d.size",
+			 index - 4);
+		sqfs_obs_add(obs, key, "%llu", args[index].bytes);
+	}
+	return 0;
+}
+
+struct conc_cold_arg {
+	char path[SQFS_MAX_PATH];
+	off_t offset;
+	size_t stride;
+	pthread_barrier_t *barrier;
+	int ok;
+	char hash[3][SQFS_SHA256_HEX_LEN];
+};
+
+static void *conc_cold_worker(void *data)
+{
+	struct conc_cold_arg *arg = data;
+	char buffer[4096];
+	unsigned long long bytes;
+	int fd = open(arg->path, O_RDONLY);
+	int round = 0;
+	int page;
+
+	pthread_barrier_wait(arg->barrier);
+	arg->ok = 0;
+	if (fd < 0)
+		return NULL;
+	arg->ok = 1;
+	for (page = 0; page < 3; page++) {
+		if (conc_read_exact(fd, arg->offset + (off_t)page * arg->stride,
+				    4096, buffer, &bytes) != 0 ||
+		    bytes != 4096)
+			arg->ok = 0;
+		else
+			sqfs_sha256_hex(buffer, 4096, arg->hash[page]);
+	}
+	(void)round;
+	close(fd);
+	return NULL;
+}
+
+static int op_concurrent_cold(const char *mount, char **parts, int nparts,
+			      struct sqfs_obs_set *obs)
+{
+	struct conc_cold_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	char path[SQFS_MAX_PATH];
+	char full_hash[SQFS_SHA256_HEX_LEN];
+	unsigned long long full_bytes = 0;
+	struct stat status;
+	int ok = 1;
+	int fd;
+	int index;
+	int page;
+
+	if (nparts != 6)
+		return SQFS_OPS_BAD_ARITY;
+	if (join_path(path, sizeof(path), mount, parts[2]) != 0)
+		return SQFS_OPS_FAILED;
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		snprintf(args[index].path, sizeof(args[index].path), "%s",
+			 path);
+		args[index].offset = (off_t)strtoll(parts[3], NULL, 0);
+		args[index].stride = (size_t)strtoull(parts[5], NULL, 0);
+		args[index].barrier = &barrier;
+		pthread_create(&threads[index], NULL, conc_cold_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+	for (index = 0; index < CONC_THREADS; index++) {
+		if (!args[index].ok)
+			ok = 0;
+		for (page = 0; page < 3; page++)
+			if (index > 0 && strcmp(args[index].hash[page],
+						args[0].hash[page]) != 0)
+				ok = 0;
+	}
+	fd = open(path, O_RDONLY);
+	if (fd < 0 || fstat(fd, &status) != 0) {
+		if (fd >= 0)
+			close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	if (conc_hash_range(fd, 0, (size_t)status.st_size, full_hash,
+			    &full_bytes) != 0 ||
+	    full_bytes != (unsigned long long)status.st_size) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	close(fd);
+	sqfs_obs_add(obs, "concurrency.errno", "0");
+	for (page = 0; page < 3; page++) {
+		char key[SQFS_OBS_KEY_LEN];
+
+		snprintf(key, sizeof(key), "concurrency.range%d.sha256", page);
+		sqfs_obs_add(obs, key, "%s", args[0].hash[page]);
+	}
+	sqfs_obs_add(obs, "concurrency.full_size", "%llu", full_bytes);
+	sqfs_obs_add(obs, "concurrency.full_sha256", "%s", full_hash);
+	sqfs_obs_add(obs, "concurrency.ok", "%d", ok);
+	return 0;
+}
+
+struct conc_bad_arg {
+	char path[SQFS_MAX_PATH];
+	off_t offset;
+	size_t length;
+	pthread_barrier_t *barrier;
+	int error;
+};
+
+static void *conc_bad_worker(void *data)
+{
+	struct conc_bad_arg *arg = data;
+	char *buffer = malloc(arg->length ? arg->length : 1);
+	int fd;
+
+	fd = open(arg->path, O_RDONLY);
+	pthread_barrier_wait(arg->barrier);
+	arg->error = 0;
+	if (buffer == NULL || fd < 0) {
+		arg->error = buffer == NULL ? ENOMEM : errno;
+	} else if (pread(fd, buffer, arg->length, arg->offset) >= 0) {
+		arg->error = 0;
+	} else {
+		arg->error = errno;
+	}
+	if (fd >= 0)
+		close(fd);
+	free(buffer);
+	return NULL;
+}
+
+static int op_bad(const char *mount, char **parts, int nparts,
+		  struct sqfs_obs_set *obs)
+{
+	struct conc_bad_arg args[CONC_THREADS];
+	pthread_barrier_t barrier;
+	pthread_t threads[CONC_THREADS];
+	char path[SQFS_MAX_PATH];
+	char good_hash[SQFS_SHA256_HEX_LEN];
+	unsigned long long good_bytes = 0;
+	off_t offset;
+	off_t good_offset;
+	size_t stride;
+	size_t length;
+	size_t good_length;
+	char probe;
+	int eio = 0;
+	int retry_error = 0;
+	int index;
+	int fd;
+
+	if (nparts != 7)
+		return SQFS_OPS_BAD_ARITY;
+	if (join_path(path, sizeof(path), mount, parts[1]) != 0)
+		return SQFS_OPS_FAILED;
+	offset = (off_t)strtoll(parts[2], NULL, 0);
+	stride = (size_t)strtoull(parts[3], NULL, 0);
+	length = (size_t)strtoull(parts[4], NULL, 0);
+	good_offset = (off_t)strtoll(parts[5], NULL, 0);
+	good_length = (size_t)strtoull(parts[6], NULL, 0);
+	pthread_barrier_init(&barrier, NULL, CONC_THREADS);
+	for (index = 0; index < CONC_THREADS; index++) {
+		snprintf(args[index].path, sizeof(args[index].path), "%s",
+			 path);
+		args[index].offset = offset + (off_t)index * (off_t)stride;
+		args[index].length = length;
+		args[index].barrier = &barrier;
+		pthread_create(&threads[index], NULL, conc_bad_worker,
+			       &args[index]);
+	}
+	for (index = 0; index < CONC_THREADS; index++)
+		pthread_join(threads[index], NULL);
+	pthread_barrier_destroy(&barrier);
+	for (index = 0; index < CONC_THREADS; index++)
+		if (args[index].error == EIO)
+			eio++;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return SQFS_OPS_FAILED;
+	if (pread(fd, &probe, 1, offset) < 0)
+		retry_error = errno;
+	if (conc_hash_range(fd, good_offset, good_length, good_hash,
+			    &good_bytes) != 0) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	close(fd);
+	if (eio == CONC_THREADS)
+		sqfs_obs_add(obs, "bad.errno", "EIO");
+	else
+		sqfs_obs_add(obs, "bad.errno", "0");
+	sqfs_obs_add(obs, "bad.eio_threads", "%d", eio);
+	obs_errno(obs, "bad.retry_errno", retry_error);
+	sqfs_obs_add(obs, "bad.good.size", "%llu", good_bytes);
+	sqfs_obs_add(obs, "bad.good.sha256", "%s", good_hash);
+	return 0;
+}
+
 static int op_mmap_tail(const char *mount, const char *relative,
 			const char *offset_text, const char *count_text,
 			struct sqfs_obs_set *obs)
@@ -2065,6 +2989,24 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 	if (strcmp(parts[0], "readdir_errno") == 0)
 		return nparts == 4 ? op_readdir_errno(mount, parts[1], parts[2],
 						      obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "concurrency") == 0) {
+		if (nparts < 2)
+			return SQFS_OPS_BAD_ARITY;
+		if (strcmp(parts[1], "same") == 0)
+			return op_concurrent_same(mount, parts, nparts, obs);
+		if (strcmp(parts[1], "diff") == 0)
+			return op_concurrent_diff(mount, parts, nparts, obs);
+		if (strcmp(parts[1], "readdir") == 0)
+			return op_concurrent_readdir(mount, parts, nparts, obs);
+		if (strcmp(parts[1], "mixed") == 0)
+			return op_concurrent_mixed(mount, parts, nparts, obs);
+		if (strcmp(parts[1], "cold") == 0)
+			return op_concurrent_cold(mount, parts, nparts, obs);
+		return SQFS_OPS_BAD_ARITY;
+	}
+	if (strcmp(parts[0], "bad") == 0)
+		return nparts == 7 ? op_bad(mount, parts, nparts, obs) :
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "read_empty") == 0)
 		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :

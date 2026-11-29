@@ -21,7 +21,7 @@
 #define SQFS_OBS_VALUE_LEN 512
 #define SQFS_MAX_NAME 257
 #define SQFS_OPS_PATH_LEN 512
-#define SQFS_OP_LEN 128
+#define SQFS_OP_LEN 256
 
 /* Return codes of sqfs_ops_run(). */
 #define SQFS_OPS_OK 0
