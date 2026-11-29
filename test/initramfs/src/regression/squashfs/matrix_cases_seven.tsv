@@ -38,4 +38,4 @@ cm01-036	M-19	seven_root_offset_8192.sqfs	61e0e6a926ad1fc74758f79ec9aa6f627ab0ce
 cm01-037	M-20	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	special_read:/fifo0	0
 cm01-038	M-20	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	special_read:/bd0	0
 cm01-039	M-20	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	special_read:/cd0	0
-cm01-040	M-20	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	special_read:/sock0	0
+cm01-040	M-21	twofive_ext.sqfs	5cdb94bbcfad72b792361e3fb73e0bb019280df7cb2af6503422a018d860c2c7	36864	special_read:/sock0	ENXIO

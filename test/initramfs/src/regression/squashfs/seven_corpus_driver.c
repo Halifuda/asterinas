@@ -21,9 +21,12 @@
  *   special_read:<path>
  *       open(2) with O_RDONLY|O_NONBLOCK, then read(2) with a non-zero
  *       length, a zero length and a non-zero length again.  Used for the
- *       FIFO/device/socket inodes (M-20): no panic, three zero results, no
- *       errno.  The whole operation is under the 10 s alarm; a hang is a
- *       failure (the handler exits 124).
+ *       FIFO/block/character inodes (M-20): no panic, three zero results, no
+ *       errno.  A socket open fails with ENXIO before Inode::open (M-21);
+ *       the driver prints open=-1 and -1 for the unreachable reads, and
+ *       returns success for ENXIO so the verifier can compare that
+ *       expectation.  The whole operation is under the 10 s alarm; a hang
+ *       is a failure (the handler exits 124).
  *
  * The other ops (mount_errno, stat, stat_errno, stat4, pread, pread_errno,
  * readdir, lookup, lookup_errno, list, list_errno, get_errno, names) come
@@ -216,7 +219,10 @@ static int s7_special_read(int argc, char **argv)
 		       "errno=%d\n",
 		       path, err);
 		unmount_image(argv[2]);
-		return 1;
+		// M-21: a socket open fails with ENXIO before Inode::open.  The
+		// verifier owns the errno comparison, so ENXIO is not a driver
+		// failure; any other open error still is.
+		return err == ENXIO ? 0 : 1;
 	}
 	read1 = read(fd, buf, sizeof(buf));
 	if (read1 < 0)
