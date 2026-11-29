@@ -595,3 +595,469 @@ impl Drop for MetaIndexClaim<'_> {
         self.release();
     }
 }
+
+/// The path a meta-index lookup takes for one target block inside the list.
+///
+/// The three labels are the only early decisions `MetaIndex::position` can take
+/// before it reads an entry once the target is inside the list; a target past the
+/// list is rejected before any slot is consulted.
+/// No label can be mistaken for another.
+#[cfg(ktest)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MetaIndexPath {
+    /// The target lies inside the first step, so no slot is consulted.
+    BelowFirstStep,
+    /// A slot can be taken, so the walk resumes from its recorded or fresh point.
+    Slotted,
+    /// Every slot is held, so the walk starts from the list's first entry.
+    Exhausted,
+}
+
+/// Classify which meta-index path a target block takes, without reading anything.
+///
+/// Input: the indexed list's `block_list`, a target block inside the list, and the
+/// slot table (`state`); an unallocated slot table can still take a slot.
+/// The inode number is not an input: it selects a resume point within a slot, not
+/// whether a slot can be taken.
+/// Output: [`MetaIndexPath::BelowFirstStep`] when the target lies below one step,
+/// [`MetaIndexPath::Exhausted`] when every slot is held, and
+/// [`MetaIndexPath::Slotted`] otherwise.
+///
+/// The classification must follow the early decisions of `MetaIndex::position`; the
+/// three paths differ only in how far the walk runs, never in the bytes it returns.
+/// This seam classifies without reading, so a ktest can label a path before it reads;
+/// the block list itself still comes from a synthetic in-memory image.
+#[cfg(ktest)]
+fn classify_path(
+    block_list: &BlockListStart,
+    target_block: usize,
+    state: &MetaIndexState,
+) -> MetaIndexPath {
+    debug_assert!(
+        target_block < block_list.block_count(),
+        "the target lies inside the indexed list"
+    );
+
+    let step = MetaIndex::skip(block_list.block_count()) * ITEMS_PER_METADATA_BLOCK;
+    if target_block / step == 0 {
+        return MetaIndexPath::BelowFirstStep;
+    }
+
+    let free = match &state.slots {
+        None => true,
+        Some(slots) => slots.iter().any(|slot| !slot.locked),
+    };
+    if free {
+        MetaIndexPath::Slotted
+    } else {
+        MetaIndexPath::Exhausted
+    }
+}
+
+#[cfg(ktest)]
+mod tests {
+    use alloc::{sync::Arc, vec::Vec};
+    use core::fmt;
+
+    use aster_block::{
+        BlockDevice, BlockDeviceMeta, SECTOR_SIZE,
+        bio::{BioEnqueueError, BioStatus, BioType, SubmittedBio},
+    };
+    use device_id::{DeviceId, MajorId, MinorId};
+    use ostd::{
+        mm::{FrameAllocOptions, HasSize, PAGE_SIZE, Segment, VmIo, io::util::HasVmReaderWriter},
+        prelude::ktest,
+    };
+
+    use super::{
+        super::{
+            super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
+            block_list::{BlockListCursor, DataBlockDescriptor},
+            decompress::GZIP_COMPRESSION_ID,
+        },
+        *,
+    };
+
+    /// Hold a block device that serves one zeroed in-memory segment.
+    ///
+    /// It is 4 KiB per block and 512 bytes per sector, and whatever the test writes
+    /// before `Image::open` is what the image reads back.
+    /// It blocks the ktest from needing a real device or a mounted filesystem.
+    struct MetaIndexMemoryDisk {
+        /// Hold the bytes every read and write of this device addresses.
+        segment: Segment<()>,
+    }
+
+    impl MetaIndexMemoryDisk {
+        /// Allocate `block_count` zeroed 4 KiB blocks.
+        fn new(block_count: usize) -> Self {
+            const DISK_BLOCK_SIZE: usize = 4096;
+            let npages = (block_count * DISK_BLOCK_SIZE).div_ceil(PAGE_SIZE);
+            let segment = FrameAllocOptions::new()
+                .zeroed(true)
+                .alloc_segment(npages)
+                .expect("the ktest allocates its memory disk");
+            Self { segment }
+        }
+    }
+
+    impl Debug for MetaIndexMemoryDisk {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("MetaIndexMemoryDisk")
+                .field("bytes", &self.segment.size())
+                .finish()
+        }
+    }
+
+    impl BlockDevice for MetaIndexMemoryDisk {
+        fn enqueue(&self, bio: SubmittedBio) -> core::result::Result<(), BioEnqueueError> {
+            let mut device_offset = bio.sid_range().start.to_raw() as usize * SECTOR_SIZE;
+
+            for segment in bio.segments() {
+                let io_size = match bio.type_() {
+                    BioType::Read => segment
+                        .dma_slice()
+                        .writer()
+                        .expect("a read supplies a writable dma slice")
+                        .write(self.segment.reader().skip(device_offset)),
+                    BioType::Write => self.segment.writer().skip(device_offset).write(
+                        &mut segment
+                            .dma_slice()
+                            .reader()
+                            .expect("a write supplies a readable dma slice"),
+                    ),
+                    _ => {
+                        bio.complete(BioStatus::NotSupported);
+                        return Ok(());
+                    }
+                };
+                device_offset += io_size;
+            }
+
+            bio.complete(BioStatus::Complete);
+            Ok(())
+        }
+
+        fn metadata(&self) -> BlockDeviceMeta {
+            BlockDeviceMeta {
+                max_nr_segments_per_bio: usize::MAX,
+                nr_sectors: self.segment.size() / SECTOR_SIZE,
+            }
+        }
+
+        fn name(&self) -> &str {
+            "meta-index-memory-disk"
+        }
+
+        fn id(&self) -> DeviceId {
+            DeviceId::new(MajorId::new(1), MinorId::new(1))
+        }
+    }
+
+    /// Hold an opened synthetic image and the size of the block list it states.
+    struct MetaIndexImage {
+        /// Hold the opened image, which keeps its memory disk alive.
+        image: Image,
+        /// Hold the number of entries in the stated block list.
+        block_count: usize,
+        /// Hold the image position where the block list's first entry starts.
+        block_list_position: ImageOffset,
+        /// Hold the image position of the first data block the list's entries name.
+        data_block_start: ImageOffset,
+    }
+
+    /// Build an image whose block list holds 2049 entries across two metadata blocks.
+    ///
+    /// At a 4096-byte block size one step of the index is 2048 entries, so 2049
+    /// entries span exactly two 8192-byte metadata blocks.
+    /// That makes all three index paths reachable over one image: a target below 2048
+    /// takes the below-first-step path, a target at 2048 with a free slot takes the
+    /// slotted path, and the same target with all eight slots held takes the
+    /// exhausted path.
+    /// The image lives on a `MetaIndexMemoryDisk`; the ktest opens it with
+    /// `Image::open` and never mounts it.
+    fn meta_index_image() -> MetaIndexImage {
+        const IMAGE_BLOCK_SIZE: usize = 4096;
+        const BLOCK_LIST_ENTRIES: usize = ITEMS_PER_METADATA_BLOCK + 1;
+
+        let write_u16 = |bytes: &mut [u8], pos: usize, value: u16| {
+            bytes[pos..pos + 2].copy_from_slice(&value.to_le_bytes());
+        };
+        let write_u32 = |bytes: &mut [u8], pos: usize, value: u32| {
+            bytes[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
+        };
+        let write_u64 = |bytes: &mut [u8], pos: usize, value: u64| {
+            bytes[pos..pos + 8].copy_from_slice(&value.to_le_bytes());
+        };
+
+        let block_bytes = (MetadataBlockHeader::SIZE + METADATA_BLOCK_SIZE) as ImageOffset;
+        let inode_table_start = IMAGE_BLOCK_SIZE as ImageOffset;
+        let second_metadata_start = inode_table_start + block_bytes;
+        let data_block_start = second_metadata_start + block_bytes;
+        let stored_bytes = data_block_start;
+
+        // The superblock names the inode table at the block list's first metadata block,
+        // and the directory table right after the list's two metadata blocks.
+        let mut superblock = [0u8; SuperBlock::SIZE];
+        write_u32(&mut superblock, 0x00, SuperBlock::MAGIC);
+        write_u32(&mut superblock, 0x04, 1);
+        write_u32(&mut superblock, 0x08, 0);
+        write_u32(&mut superblock, 0x0C, IMAGE_BLOCK_SIZE as u32);
+        write_u32(&mut superblock, 0x10, 0);
+        write_u16(&mut superblock, 0x14, GZIP_COMPRESSION_ID);
+        write_u16(
+            &mut superblock,
+            0x16,
+            (IMAGE_BLOCK_SIZE as u32).trailing_zeros() as u16,
+        );
+        write_u16(&mut superblock, 0x18, 0);
+        write_u16(&mut superblock, 0x1A, 1);
+        write_u16(&mut superblock, 0x1C, 4);
+        write_u16(&mut superblock, 0x1E, 0);
+        write_u64(&mut superblock, 0x20, 0);
+        write_u64(&mut superblock, 0x28, stored_bytes);
+        write_u64(&mut superblock, 0x30, u64::MAX);
+        write_u64(&mut superblock, 0x38, u64::MAX);
+        write_u64(&mut superblock, 0x40, inode_table_start);
+        write_u64(&mut superblock, 0x48, data_block_start);
+        write_u64(&mut superblock, 0x50, u64::MAX);
+        write_u64(&mut superblock, 0x58, u64::MAX);
+
+        let mut bytes = vec![0u8; stored_bytes as usize];
+        bytes[..SuperBlock::SIZE].copy_from_slice(&superblock);
+
+        // Each metadata block stores its 8192-byte payload uncompressed, back to back.
+        let header_word = (1u16 << 15) | METADATA_BLOCK_SIZE as u16;
+        for block_start in [inode_table_start, second_metadata_start] {
+            let start = block_start as usize;
+            bytes[start..start + MetadataBlockHeader::SIZE]
+                .copy_from_slice(&header_word.to_le_bytes());
+        }
+
+        // Every entry states a distinct stored length, so no path can agree by accident.
+        for index in 0..BLOCK_LIST_ENTRIES {
+            let (block_start, local_index) = if index < ITEMS_PER_METADATA_BLOCK {
+                (inode_table_start, index)
+            } else {
+                (second_metadata_start, index - ITEMS_PER_METADATA_BLOCK)
+            };
+            let offset = block_start as usize
+                + MetadataBlockHeader::SIZE
+                + local_index * BlockListEntry::SIZE;
+            bytes[offset..offset + BlockListEntry::SIZE]
+                .copy_from_slice(&((index as u32) + 1).to_le_bytes());
+        }
+
+        let block_count = bytes.len().div_ceil(IMAGE_BLOCK_SIZE);
+        let disk = MetaIndexMemoryDisk::new(block_count);
+        disk.segment
+            .write_bytes(0, &bytes)
+            .expect("the synthetic image fits the memory disk");
+        let image = Image::open(Arc::new(disk)).expect("the synthetic image opens");
+
+        MetaIndexImage {
+            image,
+            block_count: BLOCK_LIST_ENTRIES,
+            block_list_position: inode_table_start,
+            data_block_start,
+        }
+    }
+
+    /// Drive one target block through the slotted, exhausted, and below-first-step
+    /// paths.
+    ///
+    /// The three paths must return the same bytes as a walk from the list's first
+    /// entry. The bytes come from a synthetic image on a `MetaIndexMemoryDisk`
+    /// (`meta_index_image`), so the test needs no mount and no file on disk; it does
+    /// need the image, because the bytes are what it compares.
+    #[ktest]
+    fn meta_index_three_modes_agree() {
+        let fixture = meta_index_image();
+        let image = &fixture.image;
+        let block_list = BlockListStart::new(
+            fixture.block_count,
+            MetadataRef::new(fixture.block_list_position, 0)
+                .expect("the block list starts inside a metadata block"),
+            fixture.data_block_start,
+        );
+        let cache = MetadataCache::new();
+        let decompressor = Decompressor::new(image.super_block().compression_id());
+        let index = MetaIndex::new(image.super_block().inode_table_start());
+        let block_size = image.super_block().block_size();
+        let entry_size = BlockListEntry::SIZE;
+
+        // The baseline: every block list entry, read in order from the first one.
+        let mut sequential = vec![0u8; fixture.block_count * entry_size];
+        MetadataReader::new(
+            image,
+            &cache,
+            &decompressor,
+            block_list.block_list_position(),
+        )
+        .read_exact(&mut sequential)
+        .expect("the synthetic block list spans two metadata blocks");
+
+        let path_at = |target: usize| {
+            let state = index.state.lock();
+            classify_path(&block_list, target, &state)
+        };
+
+        // Read the entries from the point a path resumes at, or from the list's first entry.
+        let entries_from = |start: Option<MetaIndexPosition>, target: usize| -> Vec<u8> {
+            let (position, skip) = match start {
+                Some(point) => {
+                    assert_eq!(
+                        point.data_block_index(),
+                        target,
+                        "an index point must name the target block"
+                    );
+                    (point.block_list_position(), 0)
+                }
+                None => (block_list.block_list_position(), target),
+            };
+            let mut reader = MetadataReader::new(image, &cache, &decompressor, position);
+            if skip > 0 {
+                let mut skipped = vec![0u8; skip * entry_size];
+                reader
+                    .read_exact(&mut skipped)
+                    .expect("the block list reaches the target block");
+            }
+            let mut bytes = vec![0u8; (fixture.block_count - target) * entry_size];
+            reader
+                .read_exact(&mut bytes)
+                .expect("the block list reaches its end");
+            bytes
+        };
+
+        // Advance a cursor from `start` to the target block, as the page reader does.
+        let descriptor_at = |start: Option<MetaIndexPosition>,
+                             target: usize|
+         -> DataBlockDescriptor {
+            let mut cursor =
+                BlockListCursor::new(image, &cache, &decompressor, &block_list, block_size, start);
+            let mut current = start.map_or(0, |point| point.data_block_index());
+            while current < target {
+                cursor
+                    .next_block()
+                    .expect("the block list reaches the target block")
+                    .expect("the target block follows the cursor");
+                current += 1;
+            }
+            cursor
+                .next_block()
+                .expect("the block list reaches the target block")
+                .expect("the target block exists")
+        };
+
+        // Below the first step: no slot is consulted and the walk starts at the first entry.
+        let below_target = 1000;
+        let below_start = index
+            .position(1, &block_list, below_target, image, &cache, &decompressor)
+            .expect("the below-first-step lookup reads no block list");
+        assert_eq!(
+            path_at(below_target),
+            MetaIndexPath::BelowFirstStep,
+            "below-first-step: a target inside the first step must not consult a slot"
+        );
+        assert!(
+            below_start.is_none(),
+            "below-first-step: the walk must start at the list's first entry"
+        );
+        let below_entries = entries_from(below_start, below_target);
+        assert_eq!(
+            below_entries.as_slice(),
+            &sequential[below_target * entry_size..],
+            "below-first-step: the returned block list entries differ from an in-order walk"
+        );
+
+        // A free slot at one full step: the walk resumes at the target block.
+        let slotted_target = ITEMS_PER_METADATA_BLOCK;
+        let slotted_start = index
+            .position(2, &block_list, slotted_target, image, &cache, &decompressor)
+            .expect("the slotted lookup reads the block list")
+            .expect("a free slot resumes at the target block");
+        assert_eq!(
+            path_at(slotted_target),
+            MetaIndexPath::Slotted,
+            "slotted: a free slot must be taken"
+        );
+        assert_eq!(
+            slotted_start.data_block_index(),
+            slotted_target,
+            "slotted: the point must name the target block"
+        );
+        let slotted_entries = entries_from(Some(slotted_start), slotted_target);
+        assert_eq!(
+            slotted_entries.as_slice(),
+            &sequential[slotted_target * entry_size..],
+            "slotted: the returned block list entries differ from an in-order walk"
+        );
+        let baseline = descriptor_at(None, slotted_target);
+        let slotted = descriptor_at(Some(slotted_start), slotted_target);
+        assert_eq!(
+            slotted.data_block_start(),
+            baseline.data_block_start(),
+            "slotted: the target block's data position differs from an in-order walk"
+        );
+        assert_eq!(
+            slotted.stored_len(),
+            baseline.stored_len(),
+            "slotted: the target block's stored length differs from an in-order walk"
+        );
+        assert_eq!(
+            slotted.expected_len(),
+            baseline.expected_len(),
+            "slotted: the target block's expected length differs from an in-order walk"
+        );
+        assert_eq!(
+            slotted.is_uncompressed(),
+            baseline.is_uncompressed(),
+            "slotted: the target block's compression flag differs from an in-order walk"
+        );
+
+        // Every slot held: the walk falls back to the list's first entry.
+        let mut held = Vec::new();
+        for inode_number in 100..100 + SLOT_COUNT as u32 {
+            let claim = index
+                .acquire(
+                    inode_number,
+                    &block_list,
+                    1,
+                    1,
+                    MetaIndex::skip(fixture.block_count),
+                )
+                .expect("a free slot holds one inode");
+            held.push(claim);
+        }
+        assert_eq!(
+            held.len(),
+            SLOT_COUNT,
+            "exhausted: every slot must be held before the lookup"
+        );
+        assert_eq!(
+            path_at(slotted_target),
+            MetaIndexPath::Exhausted,
+            "exhausted: a target one step in with every slot held must not take a slot"
+        );
+        let exhausted_start = index
+            .position(
+                200,
+                &block_list,
+                slotted_target,
+                image,
+                &cache,
+                &decompressor,
+            )
+            .expect("the exhausted lookup reads no block list");
+        assert!(
+            exhausted_start.is_none(),
+            "exhausted: the walk must start at the list's first entry"
+        );
+        let exhausted_entries = entries_from(exhausted_start, slotted_target);
+        assert_eq!(
+            exhausted_entries.as_slice(),
+            &sequential[slotted_target * entry_size..],
+            "exhausted: the returned block list entries differ from an in-order walk"
+        );
+    }
+}
