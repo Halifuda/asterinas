@@ -9,3 +9,5 @@ three_tailends_hole_frag.sqfs
 bad_magic.sqfs
 two_dir.sqfs
 two_basic.sqfs
+four_mixed.sqfs
+four_no_xattr.sqfs

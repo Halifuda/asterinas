@@ -53,6 +53,11 @@ OPS = {
     "readlink_errno": (2, 3, 4, 5, 6, 7, 8, 9),
     "lookup_nofollow": 2,
     "mmap_tail": 4,
+    "list": 4,
+    "get": 5,
+    "set": 5,
+    "remove": 4,
+    "names": 2,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -101,6 +106,11 @@ KEY_RE = {
     "readlink_errno": r"readlink\.\d+\.errno",
     "lookup_nofollow": r"lookup\.(errno|is_link|mode)",
     "mmap_tail": r"mmap\.(errno|file_size|len|sha256|tail_zero)",
+    "list": r"listxattr\.(errno|total|sha256|ent\d+)",
+    "get": r"xattr\.(errno|size|sha256)",
+    "set": r"xattr\.errno",
+    "remove": r"xattr\.errno",
+    "names": r"names\.(errno|count|ent\d+)",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
@@ -115,11 +125,11 @@ BASIS = {"contract", "measurement", "cross-image"}
 SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
                "readdir_ino", "readdir_small", "lookup", "pread", "read",
                "seekdir", "read_empty", "frag_smoke", "frag_read",
-               "frag_tail", "stat_nofollow", "lookup_nofollow",
-               "mmap_tail"}
+               "frag_tail", "lookup_nofollow",
+               "mmap_tail", "names"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
-          "EOVERFLOW", "EILSEQ"}
+          "EOVERFLOW", "EILSEQ", "ERANGE", "ENODATA", "EOPNOTSUPP"}
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}$")
 ROW_RE = re.compile(r"([A-Z]+)-(\d+)$")

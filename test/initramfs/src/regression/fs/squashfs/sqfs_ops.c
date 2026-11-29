@@ -7,6 +7,7 @@
 
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -20,6 +21,8 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/vfs.h>
+#include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include "sqfs_common.h"
@@ -96,6 +99,12 @@ static void obs_errno(struct sqfs_obs_set *obs, const char *key, int error)
 		sqfs_obs_add(obs, key, "%s", name);
 	else if (error == EILSEQ)
 		sqfs_obs_add(obs, key, "EILSEQ");
+	else if (error == ERANGE)
+		sqfs_obs_add(obs, key, "ERANGE");
+	else if (error == ENODATA)
+		sqfs_obs_add(obs, key, "ENODATA");
+	else if (error == EOPNOTSUPP)
+		sqfs_obs_add(obs, key, "EOPNOTSUPP");
 	else
 		sqfs_obs_add(obs, key, "%d", error);
 }
@@ -299,6 +308,156 @@ static int collect_dirents_digest(int fd, char *buffer, size_t buffer_size,
 	if (increasing_out != NULL)
 		*increasing_out = digest.increasing;
 	return rc;
+}
+
+/* --------------------------------------------------------------- xattr ops */
+
+enum sqfs_xattr_kind {
+	SQFS_XATTR_LIST,
+	SQFS_XATTR_GET,
+	SQFS_XATTR_SET,
+	SQFS_XATTR_REMOVE,
+};
+
+struct sqfs_xattr_reply {
+	int error;
+	int pad;
+	long long rc;
+	unsigned long long len;
+};
+
+static int write_full(int fd, const void *data, size_t length)
+{
+	const char *cursor = data;
+
+	while (length > 0) {
+		ssize_t written = write(fd, cursor, length);
+
+		if (written < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		cursor += written;
+		length -= (size_t)written;
+	}
+	return 0;
+}
+
+static int read_full(int fd, void *data, size_t length)
+{
+	char *cursor = data;
+
+	while (length > 0) {
+		ssize_t got = read(fd, cursor, length);
+
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+		if (got == 0)
+			return -1;
+		cursor += got;
+		length -= (size_t)got;
+	}
+	return 0;
+}
+
+/*
+ * Runs one xattr syscall in a child. The "user" cases drop to uid/gid 65534
+ * so the namespace filter and permission checks see an unprivileged caller;
+ * the child has a 10 s alarm so a negative-count loop fails instead of
+ * hanging the batch. The reply carries the errno/return value and, for a
+ * list/get with a buffer, the returned bytes.
+ */
+static int xattr_call(enum sqfs_xattr_kind kind, const char *path,
+		      const char *name, const char *value, size_t requested,
+		      int as_user, char *out, size_t out_cap, long long *rc_out,
+		      int *error_out)
+{
+	struct sqfs_xattr_reply reply;
+	int pipefd[2];
+	pid_t pid;
+	int status;
+
+	if (pipe(pipefd) != 0)
+		return -1;
+	pid = fork();
+	if (pid < 0) {
+		close(pipefd[0]);
+		close(pipefd[1]);
+		return -1;
+	}
+	if (pid == 0) {
+		char *buffer = NULL;
+		ssize_t got = 0;
+		int error = 0;
+
+		close(pipefd[0]);
+		if (as_user && (setgid(65534) != 0 || setuid(65534) != 0))
+			_exit(2);
+		alarm(10);
+		if (kind == SQFS_XATTR_LIST || kind == SQFS_XATTR_GET) {
+			if (requested > 0) {
+				buffer = malloc(requested);
+				if (buffer == NULL)
+					_exit(2);
+			}
+			if (kind == SQFS_XATTR_LIST)
+				got = llistxattr(path,
+						 requested > 0 ? buffer : NULL,
+						 requested);
+			else
+				got = lgetxattr(path, name,
+						requested > 0 ? buffer : NULL,
+						requested);
+			if (got < 0)
+				error = errno;
+		} else if (kind == SQFS_XATTR_SET) {
+			if (lsetxattr(path, name, value, strlen(value), 0) < 0)
+				error = errno;
+		} else {
+			if (lremovexattr(path, name) < 0)
+				error = errno;
+		}
+		reply.error = error;
+		reply.pad = 0;
+		reply.rc = error != 0 ? -1 : (long long)got;
+		reply.len =
+			(error == 0 && requested > 0 &&
+			 (kind == SQFS_XATTR_LIST || kind == SQFS_XATTR_GET) &&
+			 got > 0) ?
+				(unsigned long long)got :
+				0;
+		if (write_full(pipefd[1], &reply, sizeof(reply)) != 0)
+			_exit(2);
+		if (reply.len != 0 &&
+		    write_full(pipefd[1], buffer, (size_t)reply.len) != 0)
+			_exit(2);
+		_exit(0);
+	}
+	close(pipefd[1]);
+	if (read_full(pipefd[0], &reply, sizeof(reply)) != 0) {
+		close(pipefd[0]);
+		waitpid(pid, &status, 0);
+		return -1;
+	}
+	if (reply.len > out_cap ||
+	    (reply.len != 0 &&
+	     read_full(pipefd[0], out, (size_t)reply.len) != 0)) {
+		close(pipefd[0]);
+		waitpid(pid, &status, 0);
+		return -1;
+	}
+	close(pipefd[0]);
+	if (waitpid(pid, &status, 0) < 0)
+		return -1;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		return -1;
+	*rc_out = reply.rc;
+	*error_out = reply.error;
+	return 0;
 }
 
 static int add_ent_name(struct sqfs_obs_set *obs, size_t index)
@@ -1381,6 +1540,194 @@ static int op_seekdir(const char *mount, const char *relative,
 	return 0;
 }
 
+static int op_xattr_list(const char *mount, const char *relative,
+			 const char *size_text, const char *mode,
+			 struct sqfs_obs_set *obs)
+{
+	char buffer[8192];
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	size_t requested;
+	size_t position = 0;
+	size_t index = 0;
+	long long got;
+	int as_user;
+	int error;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	requested = (size_t)strtoull(size_text, NULL, 0);
+	if (requested > sizeof(buffer))
+		return SQFS_OPS_FAILED;
+	as_user = strcmp(mode, "user") == 0;
+	rc = xattr_call(SQFS_XATTR_LIST, path, NULL, NULL, requested, as_user,
+			buffer, sizeof(buffer), &got, &error);
+	if (rc != 0)
+		return SQFS_OPS_FAILED;
+	if (error != 0) {
+		obs_errno(obs, "listxattr.errno", error);
+		return 0;
+	}
+	sqfs_obs_add(obs, "listxattr.errno", "0");
+	sqfs_obs_add(obs, "listxattr.total", "%lld", got);
+	if (requested == 0)
+		return 0;
+	sqfs_sha256_hex(buffer, (size_t)got, hash);
+	sqfs_obs_add(obs, "listxattr.sha256", "%s", hash);
+	while (position < (size_t)got) {
+		size_t end = position;
+		char key[SQFS_OBS_KEY_LEN];
+		int written;
+
+		while (end < (size_t)got && buffer[end] != '\0')
+			end++;
+		written = snprintf(key, sizeof(key), "listxattr.ent%zu", index);
+		if (written < 0 || (size_t)written >= sizeof(key)) {
+			obs->overflow = 1;
+			return SQFS_OPS_FAILED;
+		}
+		sqfs_obs_add(obs, key, "%.*s", (int)(end - position),
+			     buffer + position);
+		position = end + 1;
+		index++;
+	}
+	return 0;
+}
+
+static int op_xattr_get(const char *mount, const char *relative,
+			const char *name, const char *size_text,
+			const char *mode, struct sqfs_obs_set *obs)
+{
+	char buffer[8192];
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	size_t requested;
+	long long got;
+	int as_user;
+	int error;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	requested = (size_t)strtoull(size_text, NULL, 0);
+	if (requested > sizeof(buffer))
+		return SQFS_OPS_FAILED;
+	as_user = strcmp(mode, "user") == 0;
+	rc = xattr_call(SQFS_XATTR_GET, path, name, NULL, requested, as_user,
+			buffer, sizeof(buffer), &got, &error);
+	if (rc != 0)
+		return SQFS_OPS_FAILED;
+	if (error != 0) {
+		obs_errno(obs, "xattr.errno", error);
+		return 0;
+	}
+	sqfs_obs_add(obs, "xattr.errno", "0");
+	sqfs_obs_add(obs, "xattr.size", "%lld", got);
+	if (requested > 0) {
+		sqfs_sha256_hex(buffer, (size_t)got, hash);
+		sqfs_obs_add(obs, "xattr.sha256", "%s", hash);
+	}
+	return 0;
+}
+
+static int op_xattr_set(const char *mount, const char *relative,
+			const char *name, const char *value, const char *mode,
+			struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	long long got;
+	int as_user;
+	int error;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	as_user = strcmp(mode, "user") == 0;
+	rc = xattr_call(SQFS_XATTR_SET, path, name, value, 0, as_user, NULL, 0,
+			&got, &error);
+	if (rc != 0)
+		return SQFS_OPS_FAILED;
+	obs_errno(obs, "xattr.errno", error);
+	return 0;
+}
+
+static int op_xattr_remove(const char *mount, const char *relative,
+			   const char *name, const char *mode,
+			   struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	long long got;
+	int as_user;
+	int error;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	as_user = strcmp(mode, "user") == 0;
+	rc = xattr_call(SQFS_XATTR_REMOVE, path, name, NULL, 0, as_user, NULL,
+			0, &got, &error);
+	if (rc != 0)
+		return SQFS_OPS_FAILED;
+	obs_errno(obs, "xattr.errno", error);
+	return 0;
+}
+
+static int compare_names(const void *left, const void *right)
+{
+	const char *const *a = left;
+	const char *const *b = right;
+
+	return strcmp(*a, *b);
+}
+
+static int op_names(const char *mount, const char *relative,
+		    struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	char *names[SQFS_MAX_ENTS];
+	struct dirent *entry;
+	size_t count = 0;
+	size_t index;
+	DIR *dir;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	dir = opendir(path);
+	if (dir == NULL) {
+		obs_errno(obs, "names.errno", errno);
+		return 0;
+	}
+	while ((entry = readdir(dir)) != NULL) {
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0)
+			continue;
+		if (count >= SQFS_MAX_ENTS)
+			break;
+		names[count] = strdup(entry->d_name);
+		if (names[count] == NULL)
+			break;
+		count++;
+	}
+	closedir(dir);
+	qsort(names, count, sizeof(names[0]), compare_names);
+	sqfs_obs_add(obs, "names.errno", "0");
+	sqfs_obs_add(obs, "names.count", "%zu", count);
+	for (index = 0; index < count; index++) {
+		char key[SQFS_OBS_KEY_LEN];
+		int written = snprintf(key, sizeof(key), "names.ent%zu", index);
+
+		if (written < 0 || (size_t)written >= sizeof(key)) {
+			obs->overflow = 1;
+			break;
+		}
+		sqfs_obs_add(obs, key, "%s", names[index]);
+	}
+	for (index = 0; index < count; index++)
+		free(names[index]);
+	return 0;
+}
+
 static int op_mmap_tail(const char *mount, const char *relative,
 			const char *offset_text, const char *count_text,
 			struct sqfs_obs_set *obs)
@@ -1596,6 +1943,25 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 					  obs);
 		return SQFS_OPS_BAD_ARITY;
 	}
+	if (strcmp(parts[0], "list") == 0)
+		return nparts == 4 ? op_xattr_list(mount, parts[1], parts[2],
+						   parts[3], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "get") == 0)
+		return nparts == 5 ? op_xattr_get(mount, parts[1], parts[2],
+						  parts[3], parts[4], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "set") == 0)
+		return nparts == 5 ? op_xattr_set(mount, parts[1], parts[2],
+						  parts[3], parts[4], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "remove") == 0)
+		return nparts == 4 ? op_xattr_remove(mount, parts[1], parts[2],
+						     parts[3], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "names") == 0)
+		return nparts == 2 ? op_names(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "read_empty") == 0)
 		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :
 				     SQFS_OPS_BAD_ARITY;
