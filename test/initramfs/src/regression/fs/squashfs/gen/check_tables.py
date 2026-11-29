@@ -39,6 +39,9 @@ OPS = {
     "name_too_long": 1,
     "mount_errno": (1, 2),
     "pread": 4,
+    "read": 2,
+    "read_errno": (2, 3),
+    "seekdir": (3, 4),
     "read_empty": 2,
     "frag_smoke": (2, 3, 4, 5),
     "frag_read": (2, 3, 4, 5),
@@ -58,26 +61,34 @@ KEY_RE = {
     r"mount_smoke\.(errno|stat_root|statfs_root|readdir_root|read_root_file)",
     "erofs": r"erofs\.(open_for_write|create|mkdir|unlink|rename|truncate)",
     "stat":
-    r"stat\.(errno|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
+    r"stat\.(errno|ino|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
     r"atime_nsec|mtime_nsec|ctime_nsec)",
     "stat_nofollow":
-    r"stat\.(errno|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
+    r"stat\.(errno|ino|mode|size|nlink|blocks|rdev|uid|gid|atime|mtime|ctime|"
     r"atime_nsec|mtime_nsec|ctime_nsec)",
     "statfs":
     r"statfs\.(errno|f_type|f_bsize|f_blocks|f_bfree|f_bavail|f_files|"
     r"f_ffree|f_namelen)",
-    "readdir": r"(readdir\.errno|entries|ent\d+\.(name|type|ino))",
+    "readdir":
+    r"(readdir\.errno|readdir\.sha256|entries|"
+    r"ent\d+\.(name|type|ino))",
     "readdir_dot":
     r"(readdir_dot\.errno|entries|ent\d+\.(name|type|ino))",
     "readdir_ino":
     r"(readdir_ino\.errno|readdir_ino\.entries|entries|ent\d+\.(name|ino))",
     "readdir_small":
-    r"(readdir_small\.errno|entries|sequence_eq|eof|d_off)",
+    r"(readdir_small\.errno|readdir_small\.sha256|"
+    r"readdir_small\.d_off_increasing|entries|sequence_eq|eof|d_off)",
     "lookup": r"lookup\.(errno|is_reg|stat)",
     "lookup_errno": r"lookup_errno\.errno",
     "name_too_long": r"name_too_long\.errno",
     "mount_errno": r"mount_errno\.errno",
     "pread": r"pread\.(errno|size|sha256)",
+    "read": r"read\.(errno|size|sha256)",
+    "read_errno": r"read\.errno",
+    "seekdir":
+    r"seekdir\.(errno|entries|eof|sha256|first_name|first_ino|first_type|"
+    r"last_name|last_ino|last_type)",
     "read_empty": r"read_empty\.(errno|size|sha256|st_size|st_blocks)",
     "frag_smoke":
     r"(frag\.smoke\.(errno|root\.(mode|size|nlink|entries))|"
@@ -102,9 +113,10 @@ REL_KEY = {
 }
 BASIS = {"contract", "measurement", "cross-image"}
 SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
-               "readdir_ino", "readdir_small", "lookup", "pread",
-               "read_empty", "frag_smoke", "frag_read", "frag_tail",
-               "stat_nofollow", "lookup_nofollow", "mmap_tail"}
+               "readdir_ino", "readdir_small", "lookup", "pread", "read",
+               "seekdir", "read_empty", "frag_smoke", "frag_read",
+               "frag_tail", "stat_nofollow", "lookup_nofollow",
+               "mmap_tail"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
           "EOVERFLOW", "EILSEQ"}

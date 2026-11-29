@@ -9,9 +9,10 @@
  * One op runs against a mounted image and records key/value observations.
  * The expected values live in expect_<group>.tsv; nothing here prints.
  *
- * The largest corpus directory is /bigdir with 258 entries (T-13, M-03), so
- * the entry and observation capacities cover 512 entries: readdir stores
- * three observations per entry (name, type, inode).
+ * Up to SQFS_MAX_ENTS directory entries are stored whole, three observations
+ * per entry (name, type, inode). Larger directories such as /bigdir (2502
+ * entries, T-13) are streamed instead: readdir, readdir_small and seekdir
+ * emit a canonical SHA-256 of the listing rather than per-entry observations.
  */
 
 #define SQFS_MAX_ENTS 512

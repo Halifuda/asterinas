@@ -57,6 +57,7 @@ SB_OFF = {
 BASE_INODE_FMT = "<HHHHII"
 BASE_INODE_SIZE = 16
 REG_INODE_SIZE = 32
+REG_START_BLOCK_OFF = 16
 REG_FRAGMENT_OFF = 20
 REG_FRAG_OFFSET_OFF = 24
 REG_FILE_SIZE_OFF = 28
@@ -66,6 +67,22 @@ DIR_FILE_SIZE_OFF = 24
 DIR_OFFSET_OFF = 26
 DIR_HEADER_SIZE = 12
 DIR_ENTRY_SIZE = 8
+DIR_ENTRY_SIZE_OFF = 6
+INODE_TYPE_OFF = 0
+INODE_MODE_OFF = 2
+INODE_UID_OFF = 4
+INODE_NUMBER_OFF = 12
+LREG_START_BLOCK = 0x10
+LREG_FILE_SIZE = 0x18
+LREG_SPARSE = 0x20
+LREG_FRAGMENT = 0x2C
+LREG_FIXED_SIZE = 56
+
+ZERO_BASE = "base_noI_noD.sqfs"
+TWO_BASIC = "two_basic.sqfs"
+TWO_LARGE = "two_large.sqfs"
+TWO_FRAG = "two_frag.sqfs"
+TWO_DIR = "two_dir.sqfs"
 
 
 class SquashfsError(Exception):
@@ -114,6 +131,16 @@ class Image:
     def body_at(self, start):
         body, _next, _stored, _uncompressed = self.meta_block(start)
         return body
+
+    def id_block_starts(self):
+        """Returns the metadata block starts of the id index table."""
+        if self.no_ids == 0:
+            return []
+        blocks = (self.no_ids * 4 + META_SIZE - 1) // META_SIZE
+        raw = self.data[self.id_table_start:self.id_table_start + blocks * 8]
+        if len(raw) != blocks * 8:
+            raise SquashfsError("truncated id index table")
+        return list(struct.unpack("<%dQ" % blocks, raw))
 
     def meta_read(self, block, offset, count):
         """Read count bytes from <block, offset>; return (bytes, next_pos)."""
@@ -655,8 +682,7 @@ def make_twofive_variants(images_dir):
 # --------------------------------------------------------- sparse variants
 
 SPARSE_BASE = "three_b4k_nofrag_noD_noI.sqfs"
-SPARSE_FIELD_OFF = 32
-LREG_FIXED_SIZE = 56
+SPARSE_FIELD_OFF = LREG_SPARSE
 TAILHOLE_ITEM_OFF = LREG_FIXED_SIZE + 3 * 4
 
 
@@ -706,6 +732,297 @@ def make_sparse_variants(images_dir):
             "the shared offset holds the f_eof5000 source byte")
     data = patch_bytes(base, shared, b"Z")
     _emit(images_dir, "three_tailhole_shared_byte", data)
+
+
+# ----------------------------------------------------------- slice-zero
+
+def _sb_patch(data, field, fmt, value):
+    return patch_field(data, SB_OFF[field], fmt, value)
+
+
+def make_zero_variants(images_dir, selected=None):
+    """Derives the forty bad_* images from base_noI_noD.sqfs."""
+    base_path = os.path.join(images_dir, ZERO_BASE)
+    with open(base_path, "rb") as handle:
+        base = handle.read()
+    img = Image(base_path)
+    walk = img.walk()
+    root = walk["/"]
+    f_root = walk["/f_root.txt"]
+    f_one = walk["/f_oneblock.bin"]
+    require(None not in (root["abs"], f_root["abs"], f_one["abs"]),
+            "zero base must be built with -noI")
+
+    root_block = img.root_inode >> 16
+    dir_hdr_abs = img.abs_of(img.directory_table_start + root["start_block"],
+                             root["dir_offset"])
+    first_entry_abs = dir_hdr_abs + DIR_HEADER_SIZE
+    id_header_abs = img.id_block_starts()[0]
+
+    def emit(name, data):
+        if selected is not None and name + ".sqfs" not in selected:
+            return
+        _emit(images_dir, name, data)
+
+    def super_variant(name, field, fmt, value):
+        emit(name, _sb_patch(base, field, fmt, value))
+
+    super_variant("bad_magic", "s_magic", "<I", 0x73717369)
+    super_variant("bad_version_major_3", "s_major", "<H", 3)
+    super_variant("bad_version_minor_1", "s_minor", "<H", 1)
+    for comp in (0, 2, 3, 4, 5, 6, 7):
+        super_variant("bad_compression_%d" % comp, "compression", "<H", comp)
+    super_variant("bad_block_size_2m", "block_size", "<I", 0x200000)
+    log21 = _sb_patch(base, "block_size", "<I", 0x100000)
+    log21 = _sb_patch(log21, "block_log", "<H", 21)
+    emit("bad_block_log_21", log21)
+    data = _sb_patch(base, "block_size", "<I", 2048)
+    data = _sb_patch(data, "block_log", "<H", 11)
+    emit("bad_block_size_2048", data)
+    super_variant("bad_block_size_log_mismatch", "block_log", "<H", 12)
+    super_variant("bad_block_size_zero", "block_size", "<I", 0)
+    super_variant("bad_root_offset_8193", "root_inode", "<Q",
+                  (root_block << 16) | 8193)
+    super_variant("bad_bytes_used_negative", "bytes_used", "<Q",
+                  img.bytes_used | (1 << 63))
+    super_variant("bad_bytes_used_beyond_device", "bytes_used", "<Q",
+                  max(len(base), img.bytes_used) + 4096)
+    super_variant("bad_inode_table_ge_directory_table", "inode_table_start",
+                  "<Q", img.directory_table_start)
+    super_variant("bad_directory_table_past_end", "directory_table_start",
+                  "<Q", img.bytes_used + 1)
+    super_variant("bad_no_ids_zero", "no_ids", "<H", 0)
+    super_variant("bad_id_table_length", "id_table_start", "<Q",
+                  img.id_table_start + 8)
+    emit("bad_id_index_gap",
+         patch_field(base, img.id_table_start, "<Q",
+                     img.id_table_start - (META_SIZE + 3)))
+
+    emit("bad_root_meta_block_beyond",
+         patch_field(base, SB_OFF["root_inode"], "<Q",
+                     ((img.bytes_used - img.inode_table_start) << 16) |
+                     (img.root_inode & 0xFFFF)))
+    emit("bad_root_meta_offset_8192",
+         patch_field(base, SB_OFF["root_inode"], "<Q",
+                     (img.root_inode & 0xFFFF0000) | 8192))
+    root_meta_abs = img.inode_table_start + root_block
+    root_header = u16(base, root_meta_abs)
+    require(root_header & COMP_BIT,
+            "root metadata block is stored uncompressed")
+    emit("bad_root_meta_decompress",
+         patch_field(base, root_meta_abs, "<H", root_header & ~COMP_BIT))
+    emit("bad_root_type_0",
+         patch_field(base, root["abs"] + INODE_TYPE_OFF, "<H", 0))
+    emit("bad_root_type_15",
+         patch_field(base, root["abs"] + INODE_TYPE_OFF, "<H", 15))
+    emit("bad_root_inode_number_0",
+         patch_field(base, root["abs"] + INODE_NUMBER_OFF, "<I", 0))
+    emit("bad_root_mode_type_bits",
+         patch_field(base, root["abs"] + INODE_MODE_OFF, "<H", 0o040755))
+
+    emit("bad_file_uid_index",
+         patch_field(base, f_root["abs"] + INODE_UID_OFF, "<H", img.no_ids))
+    emit("bad_id_block_header",
+         patch_field(base, id_header_abs, "<H", 0xFFFF))
+    emit("bad_file_type_0",
+         patch_field(base, f_root["abs"] + INODE_TYPE_OFF, "<H", 0))
+    emit("bad_file_type_15",
+         patch_field(base, f_root["abs"] + INODE_TYPE_OFF, "<H", 15))
+    emit("bad_file_mode_type_bits",
+         patch_field(base, f_root["abs"] + INODE_MODE_OFF, "<H", 0o100644))
+    emit("bad_file_inode_number_0",
+         patch_field(base, f_root["abs"] + INODE_NUMBER_OFF, "<I", 0))
+
+    emit("bad_dir_count_256",
+         patch_field(base, dir_hdr_abs, "<I", 256))
+    emit("bad_dirent_size_256",
+         patch_field(base, first_entry_abs + DIR_ENTRY_SIZE_OFF, "<H", 256))
+    emit("bad_dir_start_block_beyond",
+         patch_field(base, root["abs"] + DIR_START_BLOCK_OFF, "<I",
+                     img.bytes_used - img.directory_table_start))
+    emit("bad_file_data_block_beyond",
+         patch_field(base, f_one["abs"] + REG_START_BLOCK_OFF, "<I",
+                     img.bytes_used + 4096))
+
+
+# ------------------------------------------------------------- slice-two
+
+def ldir_index(img, inode):
+    """Returns the LDIR index items of a type-8 inode, in order."""
+    if inode["type"] != 8:
+        return []
+    block = inode["record_block"]
+    offset = inode["record_offset"] + 40
+    items = []
+    for _index in range(inode["i_count"]):
+        fixed, (block, offset) = img.meta_read(block, offset, 12)
+        index, start_block, size = struct.unpack("<III", fixed)
+        if size + 1 > 256:
+            items.append({"index": index, "start_block": start_block,
+                          "size": size, "name": None})
+            break
+        name, (block, offset) = img.meta_read(block, offset, size + 1)
+        items.append({"index": index, "start_block": start_block,
+                      "size": size, "name": name.decode("utf-8", "replace")})
+    return items
+
+
+def index_item_segments(img, inode):
+    """Metadata-stream segments for every LDIR index item field."""
+    if inode["type"] != 8:
+        return []
+    block = inode["record_block"]
+    offset = inode["record_offset"] + 40
+    items = []
+    for _index in range(inode["i_count"]):
+        fixed_segments = stream_segments(img, block, offset, 12)
+        fixed, (block, offset) = img.meta_read(block, offset, 12)
+        size = u32(fixed, 8)
+        name_segments = stream_segments(img, block, offset, size + 1)
+        _name, (block, offset) = img.meta_read(block, offset, size + 1)
+        items.append({
+            "fixed": fixed_segments,
+            "name": name_segments,
+            "index_segments": stream_segments(
+                img, fixed_segments[0]["block"], fixed_segments[0]["offset"],
+                4),
+            "start_block_segments": stream_segments(
+                img, fixed_segments[0]["block"],
+                fixed_segments[0]["offset"] + 4, 4),
+            "size_segments": stream_segments(
+                img, fixed_segments[0]["block"],
+                fixed_segments[0]["offset"] + 8, 4),
+        })
+    return items
+
+
+def inode_metadata_blocks(img, inode):
+    """Metadata blocks holding the fixed record and its block list."""
+    if inode["type"] in (2, 9):
+        count = len(block_items(img, inode))
+    else:
+        count = 0
+    length = (inode["fixed_size"] or 0) + 4 * count
+    segments = stream_segments(img, inode["record_block"],
+                               inode["record_offset"], length)
+    blocks = []
+    for segment in segments:
+        if not blocks or blocks[-1] != segment["block"]:
+            blocks.append(segment["block"])
+    return blocks
+
+
+def make_two_variants(images_dir, selected=None):
+    """Derives the twelve bad2_* images from the four slice-two bases."""
+    with open(os.path.join(images_dir, TWO_BASIC), "rb") as handle:
+        basic = handle.read()
+    basic_img = Image(os.path.join(images_dir, TWO_BASIC))
+    basic_walk = walk_all(basic_img)
+    link = basic_walk["/f_link.txt"]
+    require(link["type"] == 9 and link["file_size"] == 100 and
+            link["nlink"] == 2, "f_link.txt is a 100-byte LREG with nlink 2")
+    require(link["sparse"] == 0, "f_link.txt is not sparse")
+
+    with open(os.path.join(images_dir, TWO_FRAG), "rb") as handle:
+        frag = handle.read()
+    frag_img = Image(os.path.join(images_dir, TWO_FRAG))
+    frag_walk = walk_all(frag_img)
+    tail = frag_walk["/tail.bin"]
+    require(tail["type"] == 9, "tail.bin is an LREG")
+    require(tail["fragment"] != INVALID_FRAG, "tail.bin carries a fragment")
+    require(tail["file_size"] % frag_img.block_size != 0,
+            "tail.bin has a partial tail block")
+    frag_layout = fragment_layout(frag_img)
+
+    with open(os.path.join(images_dir, TWO_LARGE), "rb") as handle:
+        large = handle.read()
+    large_img = Image(os.path.join(images_dir, TWO_LARGE))
+    large_walk = walk_all(large_img)
+    biglist = large_walk["/biglist.bin"]
+    require(biglist["type"] == 9, "biglist.bin is an LREG")
+    require(len(block_items(large_img, biglist)) >= 2049,
+            "biglist.bin has at least 2049 block-list words")
+    blocks = inode_metadata_blocks(large_img, biglist)
+    require(len(blocks) >= 2, "biglist.bin's block list crosses blocks")
+    require(large_walk["/"]["record_block"] not in blocks[1:],
+            "root inode is outside the later block-list metadata blocks")
+    candidate = blocks[1]
+    require(u16(large, candidate) & COMP_BIT,
+            "candidate metadata block is stored uncompressed")
+    payload = large[candidate + 2:candidate + 2 + 4096]
+    try:
+        zlib.decompress(payload[:64])
+    except zlib.error:
+        pass
+    else:
+        raise SystemExit("precondition failed: candidate payload inflates")
+
+    with open(os.path.join(images_dir, TWO_DIR), "rb") as handle:
+        dir_data = handle.read()
+    dir_img = Image(os.path.join(images_dir, TWO_DIR))
+    dir_walk = walk_all(dir_img)
+    bigdir = dir_walk["/bigdir"]
+    require(bigdir["type"] == 8 and bigdir["i_count"] >= 3,
+            "bigdir is an LDIR with at least three index items")
+    items = ldir_index(dir_img, bigdir)
+    require(len(items) == bigdir["i_count"], "index items parse")
+    index_segments = index_item_segments(dir_img, bigdir)
+
+    def patch_at(img, data, inode, relative, fmt, value):
+        segments = field_at(img, inode, relative, struct.calcsize(fmt))
+        return patch_stream(data, segments, struct.pack(fmt, value))
+
+    def emit(name, data):
+        if selected is not None and name + ".sqfs" not in selected:
+            return
+        _emit(images_dir, name, data)
+
+    data = patch_at(basic_img, basic, link, LREG_SPARSE, "<Q", 1000)
+    emit("bad2_sparse_wrap", data)
+    data = patch_at(basic_img, basic, link, LREG_FILE_SIZE, "<Q", 1 << 63)
+    emit("bad2_lreg_size_negative", data)
+
+    data = patch_at(frag_img, frag, tail, LREG_FILE_SIZE, "<Q",
+                    frag_img.block_size)
+    emit("bad2_lreg_frag_blocksize", data)
+    data = patch_at(frag_img, frag, tail, LREG_FILE_SIZE, "<Q", 0)
+    emit("bad2_lreg_frag_zero_size", data)
+    data = patch_at(frag_img, frag, tail, LREG_FRAGMENT, "<I",
+                    frag_img.fragments)
+    emit("bad2_lreg_frag_oob", data)
+
+    header = u16(frag, frag_layout["meta_abs"])
+    require(header & COMP_BIT,
+            "fragment metadata block is stored uncompressed")
+    data = patch_field(frag, frag_layout["meta_abs"], "<H",
+                       header & 0x7FFF)
+    emit("bad2_lreg_frag_meta", data)
+    reserved = frag_layout["item_size"] | 0x02000000
+    require((reserved & 0x01FFFFFF) ==
+            (frag_layout["item_size"] & 0x01FFFFFF),
+            "only fragment size bits 25-31 change")
+    emit("bad2_lreg_frag_reserved",
+         patch_field(frag, frag_layout["body_abs"] + 8, "<I", reserved))
+
+    emit("bad2_biglist_meta_badgzip",
+         patch_field(large, candidate, "<H", u16(large, candidate) & 0x7FFF))
+    data = patch_at(large_img, large, biglist, LREG_START_BLOCK, "<Q",
+                    large_img.bytes_used)
+    emit("bad2_biglist_data_oob", data)
+
+    late = items[-1]
+    first_index = items[0]["index"]
+    require(first_index != 0, "index[0] is non-zero")
+    data = patch_stream(dir_data, index_segments[0]["size_segments"],
+                        struct.pack("<I", 300))
+    emit("bad2_dir_index_size", data)
+    data = patch_stream(dir_data, index_segments[1]["index_segments"],
+                        struct.pack("<I", first_index - 16))
+    emit("bad2_dir_index_nonmono", data)
+    data = patch_stream(dir_data, index_segments[0]["start_block_segments"],
+                        struct.pack("<I", 0x7FFFF000))
+    emit("bad2_dir_index_block_oob", data)
+    require(late["index"] > first_index, "the index is ascending")
 
 
 def main():

@@ -2,6 +2,8 @@
 # Columns: case_id, rows, image, op, expected_errno, expected_result, anchor, basis
 cz01-001	Z-01	base_gzip_nofrag.sqfs	mount_smoke	0	mount succeeds and the root stat, readdir, statfs and file read all work	super.c:446-461	contract
 cz01-002	Z-19	base_gzip_nofrag.sqfs	erofs	EROFS	all six write operations fail with EROFS	super.c:319	contract
+cz01-003	Z-20	base_noI_noD.sqfs	mount_smoke	0	mount succeeds; readdir, stat and file content identical to base_gzip_nofrag	block.c:303-304,344-345,370-372; squashfs_fs.h:104-122	contract
+cz01-004	Z-21	base_b4k.sqfs	mount_smoke	0	mount succeeds; file content identical to the 128 KiB-block image	super.c:272-276; file.c:466-470	contract
 cz01-005	Z-22	base_gzip_nofrag.sqfs	stat:/	0	root stat reports mode 040755, size 120, nlink 3 and no blocks	inode.c:256-264	measurement
 cz01-006	Z-23	base_gzip_nofrag.sqfs	stat:/f_small.txt	0	f_small.txt reports uid 1234 and gid 5678 from the id table	inode.c:55-64	measurement
 cz01-007	Z-24	base_gzip_nofrag.sqfs	stat:/f_root.txt	0	f_root.txt reports atime, mtime and ctime 1700000000 with zero nanoseconds	inode.c:65-67	measurement
@@ -20,4 +22,74 @@ cz01-019	Z-42	base_gzip_nofrag.sqfs	pread:/f_oneblock.bin:99990:100000	0	a read 
 cz01-020	Z-43	base_gzip_nofrag.sqfs	pread:/f_oneblock.bin:100000:64	0	a read at end of file returns zero bytes	file.c:476-478	measurement
 cz01-021	Z-44	base_gzip_nofrag.sqfs	read_empty:/f_empty.bin	0	the empty file reports zero size and zero blocks and reads zero bytes	inode.c:173	measurement
 cz01-022	Z-46	base_gzip_nofrag.sqfs	statfs:/	0	statfs reports the squashfs type, 128 KiB blocks, 8 inodes and name limit 256	super.c:571-588	measurement
+cz01-101	Z-02	bad_magic.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	super.c:230-239; include/uapi/linux/magic.h:20	contract
+cz01-102	Z-03	bad_version_major_3.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	super.c:158-167; super.c:248-254	contract
+cz01-103	Z-03	bad_version_minor_1.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	super.c:158-167; super.c:248-254	contract
+cz01-104	Z-04	bad_compression_0.sqfs	mount_errno:EINVAL	EINVAL	compression id 0 is unknown; mount fails with EINVAL	decompressor.c:26-84; super.c:169-176; facts/format-superblock.md §4	contract
+cz01-105	Z-04	bad_compression_2.sqfs	mount_errno:EINVAL	EINVAL	compression id 2 (LZMA) is rejected by Asterinas with EINVAL	decompressor.c:26-84; super.c:169-176; PROTOCOL §5.11	contract
+cz01-106	Z-04	bad_compression_3.sqfs	mount_errno:EINVAL	EINVAL	compression id 3 (LZO) is rejected by Asterinas with EINVAL	decompressor.c:26-84; super.c:169-176; PROTOCOL §5.11	contract
+cz01-107	Z-04	bad_compression_4.sqfs	mount_errno:EINVAL	EINVAL	compression id 4 (XZ) is rejected by Asterinas with EINVAL	decompressor.c:26-84; super.c:169-176; PROTOCOL §5.11	contract
+cz01-108	Z-04	bad_compression_5.sqfs	mount_errno:EINVAL	EINVAL	compression id 5 (LZ4) is rejected by Asterinas with EINVAL	decompressor.c:26-84; super.c:169-176; PROTOCOL §5.8, §5.11	contract
+cz01-109	Z-04	bad_compression_6.sqfs	mount_errno:EINVAL	EINVAL	compression id 6 (ZSTD) is rejected by Asterinas with EINVAL	decompressor.c:26-84; super.c:169-176; PROTOCOL §5.11	contract
+cz01-110	Z-04	bad_compression_7.sqfs	mount_errno:EINVAL	EINVAL	compression id 7 is unknown; mount fails with EINVAL	decompressor.c:26-84; super.c:169-176	contract
+cz01-111	Z-05	bad_block_size_2m.sqfs	mount_errno:EINVAL	EINVAL	block_size 2097152 > 1048576; mount fails with EINVAL	super.c:264-266; squashfs_fs.h:29-30	contract
+cz01-112	Z-05	bad_block_log_21.sqfs	mount_errno:EINVAL	EINVAL	block_size 1 MiB with block_log 21 > 20; mount fails with EINVAL	super.c:279-281; squashfs_fs.h:29-30	contract
+cz01-113	Z-06	bad_block_size_2048.sqfs	mount_errno:EINVAL	EINVAL	block_size 2048 < PAGE_SIZE 4096; mount fails with EINVAL	super.c:272-276	contract
+cz01-114	Z-07	bad_block_size_log_mismatch.sqfs	mount_errno:EINVAL	EINVAL	block_size 131072 != 1 << block_log 12; mount fails with EINVAL	super.c:284-285	contract
+cz01-115	Z-07	bad_block_size_zero.sqfs	mount_errno:EINVAL	EINVAL	block_size 0 is rejected with EINVAL; the page-size check fires before the block_log mismatch check	super.c:272-276; super.c:284-285	contract
+cz01-116	Z-08	bad_root_offset_8193.sqfs	mount_errno:EINVAL	EINVAL	root inode offset 8193 > 8192; mount fails with EINVAL	super.c:287-290	contract
+cz01-117	Z-09	bad_bytes_used_negative.sqfs	mount_errno:EINVAL	EINVAL	bytes_used high bit set (signed negative); mount fails with EINVAL	super.c:256-261; facts/format-superblock.md §3	contract
+cz01-118	Z-09	bad_bytes_used_beyond_device.sqfs	mount_errno:EINVAL	EINVAL	bytes_used 110592 > image length 106496; mount fails with EINVAL	super.c:256-261; facts/format-superblock.md §3	contract
+cz01-119	Z-10	bad_inode_table_ge_directory_table.sqfs	mount_errno:EINVAL	EINVAL	inode_table_start == directory_table_start; mount fails with EINVAL	super.c:440-444	contract
+cz01-120	Z-11	bad_directory_table_past_end.sqfs	mount_errno:EINVAL	EINVAL	directory_table_start == bytes_used + 1; mount fails with EINVAL	super.c:433-438; super.c:360-431	contract
+cz01-121	Z-12	bad_no_ids_zero.sqfs	mount_errno:EINVAL	EINVAL	no_ids 0; mount fails with EINVAL	id.c:74-75; super.c:296	contract
+cz01-122	Z-13	bad_id_table_length.sqfs	mount_errno:EINVAL	EINVAL	id index length 8 != bytes_used - (id_table_start + 8); mount fails with EINVAL	id.c:63-64,81-82; squashfs_fs.h:179-184	contract
+cz01-123	Z-14	bad_id_index_gap.sqfs	mount_errno:EINVAL	EINVAL	id index[0] is 8195 below id_table_start (> 8194); mount fails with EINVAL	id.c:96-112	contract
+cz01-124	Z-15	bad_root_meta_block_beyond.sqfs	mount_errno:EIO	EIO	root inode metadata block starts at bytes_used; mount fails with EIO	cache.c:344-358; block.c:315-318,351-355	contract
+cz01-125	Z-15	bad_root_meta_offset_8192.sqfs	mount_errno:EIO	EIO	root inode offset 8192 passes the superblock check but is outside any metadata block; mount fails with EIO	cache.c:344-358; block.c:315-318	contract
+cz01-126	Z-15	bad_root_meta_decompress.sqfs	mount_errno:EIO	EIO	root inode metadata block claims gzip but holds uncompressed bytes; inflate fails; mount fails with EIO	zlib_wrapper.c:79,103,113,123; block.c:315-318	contract
+cz01-127	Z-16	bad_root_type_0.sqfs	mount_errno:EINVAL	EINVAL	root inode_type 0; mount fails with EINVAL	inode.c:428-430; super.c:453-458	contract
+cz01-128	Z-16	bad_root_type_15.sqfs	mount_errno:EINVAL	EINVAL	root inode_type 15; mount fails with EINVAL	inode.c:428-430; super.c:453-458	contract
+cz01-129	Z-17	bad_root_inode_number_0.sqfs	mount_errno:EINVAL	EINVAL	root inode_number 0; mount fails with EINVAL	inode.c:51-53; super.c:453-458	contract
+cz01-130	Z-18	bad_root_mode_type_bits.sqfs	mount_errno:EIO	EIO	root mode 040755 has S_IFMT set; mount fails with EIO	inode.c:68-73; super.c:453-458	contract
+cz01-131	Z-26	bad_file_uid_index.sqfs	stat_errno:/f_root.txt:EINVAL	EINVAL	mount succeeds; stat of /f_root.txt fails because uid index 7 >= no_ids 7	id.c:42-43; inode.c:55-61	contract
+cz01-132	Z-27	bad_id_block_header.sqfs	mount_errno:EIO	EIO	mount fails with EIO when the root inode's uid/gid lookup reads the corrupt id metadata block	id.c:47-50; cache.c:344-348,350-358	contract
+cz01-133	Z-28,Z-39	bad_file_type_0.sqfs	stat_errno:/f_root.txt:EINVAL	EINVAL	mount succeeds; lookup+stat of /f_root.txt fails with EINVAL on inode_type 0	inode.c:428-430; namei.c:193-207	contract
+cz01-134	Z-28,Z-39	bad_file_type_15.sqfs	stat_errno:/f_root.txt:EINVAL	EINVAL	mount succeeds; lookup+stat of /f_root.txt fails with EINVAL on inode_type 15	inode.c:428-430; namei.c:193-207	contract
+cz01-135	Z-29	bad_file_mode_type_bits.sqfs	stat_errno:/f_root.txt:EIO	EIO	mount succeeds; lookup+stat of /f_root.txt fails with EIO because mode 0100644 has S_IFMT set	inode.c:68-73	contract
+cz01-136	Z-38	bad_file_inode_number_0.sqfs	stat_errno:/f_root.txt:EINVAL	EINVAL	mount succeeds; lookup of the entry whose inode_number is 0 fails with EINVAL	namei.c:193-207; inode.c:51-53	contract
+cz01-137	Z-40	bad_dir_count_256.sqfs	stat_errno:/f_root.txt:EIO	EIO	root directory header count 256 gives count+1=257 > 256; lookup fails with EIO	namei.c:156-181,216-217; dir.c:162-180	contract
+cz01-138	Z-40	bad_dirent_size_256.sqfs	stat_errno:/f_root.txt:EIO	EIO	first directory entry size 256 gives size+1=257 > 256; lookup fails with EIO	namei.c:156-181,216-217; squashfs_fs.h:33	contract
+cz01-139	Z-40	bad_dir_start_block_beyond.sqfs	stat_errno:/f_root.txt:EIO	EIO	root directory start_block points at bytes_used; the directory header read fails with EIO	namei.c:156-181,216-217; cache.c:344-348,350-358	contract
+cz01-140	Z-45	bad_file_data_block_beyond.sqfs	pread_errno:/f_oneblock.bin:EIO	EIO	mount succeeds; read of /f_oneblock.bin fails with EIO because the data block interval starts past bytes_used	block.c:351-355; file.c:484-491	contract
+ct01-001	T-01,T-03	two_basic.sqfs	stat:/f_link.txt	0	LREG parsed from a hard link; mode type REG, size 100, nlink 2, st_blocks 1, st_ino from the record	inode.c:188-247,227-232; fs/stat.c:82-113	contract
+ct01-002	T-03	two_basic.sqfs	stat:/f_link2.txt	0	the second hard-link name has the same st_ino, st_nlink 2 and st_size as /f_link.txt	inode.c:227; fs/stat.c:88-95	contract
+ct01-003	T-02	two_dir.sqfs	stat:/bigdir	0	LDIR parsed; mode type DIR, st_size equals the 32-bit file_size, nlink from disk, st_blocks 0	inode.c:272-297; dir.c:151; fs/stat.c:82-113	contract
+ct01-004	T-04	two_big5g.sqfs	stat:/big5g.bin	0	st_size equals 5368709120 exactly, not truncated to 32 bits	inode.c:199-203; fs/stat.c:95	contract
+ct01-005	T-05	two_dir.sqfs	stat:/longdir	0	LDIR with file_size 79035 (> 65535); st_size equals that 32-bit value and the type bits stay DIR	inode.c:282; squashfs_fs.h:388; facts/format-inode.md §3.1	contract
+ct01-006	T-06	bad2_sparse_wrap.sqfs	stat:/f_link.txt	0	sparse 1000 > file_size 100; st_blocks is the unsigned wrap value 36028797018963967, no error	inode.c:231-232; facts/format-inode.md §6 D5	contract
+ct01-007	T-07	two_large.sqfs	read:/blk16.bin	0	the 65536-byte LREG without fragment reads byte-exact; block-list count 16 with -b 4096	file.c:466-470,480-493,329-364; inode.c:237-239	contract
+ct01-008	T-08	two_frag.sqfs	read:/tail.bin	0	LREG with a valid fragment and a 5000-byte tail reads byte-exact; block-list count 2 = file_size >> block_log	inode.c:204-224; file.c:466-470,480-493	contract
+ct01-009	T-09	two_large.sqfs	read:/biglist.bin	0	the 2100-word block list spans two inode-table metadata blocks and the 8601600-byte file reads byte-exact	file.c:162-202,329-364; cache.c:335-379; facts/format-data.md §2.1	contract
+ct01-010	T-11	two_basic.sqfs	read_empty:/f_empty.bin	0	empty LREG: read returns 0 bytes; st_size 0, st_blocks 0, block-list count 0	file.c:466-470; inode.c:231-232	contract
+ct01-011	T-13	two_dir.sqfs	readdir:/bigdir	0	2500 stored entries in disk order plus . and ..; names, inode numbers and d_type match the image listing	dir.c:60-95,145-207; facts/format-dir.md §6	contract
+ct01-012	T-13	two_dir.sqfs	readdir_small:/bigdir	0	a 64-byte getdents buffer returns the same 2502-entry sequence with no repeats or omissions, then EOF	dir.c:151,189-205; facts/format-dir.md §3	contract
+ct01-013	T-14	two_dir.sqfs	seekdir:/bigdir:8187	0	f_pos = index[0] + 3 lands on the entry named by index[0] (m0480.bin) and yields the matching tail of the listing	dir.c:56-58,66-67,89-94,205	cross-image
+ct01-014	T-14	two_dir.sqfs	seekdir:/bigdir:40903	0	f_pos = index[4] + 3 lands on m2396.bin and yields the last 104 entries	dir.c:56-58,66-67,89-94,205	contract
+ct01-015	T-15	two_dir.sqfs	seekdir:/bigdir:0	0	f_pos 0 yields . and .. followed by every stored entry	dir.c:56-57,124-143,189-190	contract
+ct01-016	T-15	two_dir.sqfs	seekdir:/bigdir:1	0	f_pos 1 yields .. followed by every stored entry	dir.c:56-57,124-143,189-190	contract
+ct01-017	T-15	two_dir.sqfs	seekdir:/bigdir:2	0	f_pos 2 emits .. again and then every stored entry	dir.c:56-57,124-143,189-190	contract
+ct01-018	T-15	two_dir.sqfs	seekdir:/bigdir:3	0	f_pos 3 skips the invented entries and yields every stored entry	dir.c:56-57,124-143,189-190	contract
+ct01-019	T-16	two_dir.sqfs	seekdir:/bigdir:135	0	f_pos inside an entry's byte range yields the first entry whose external end exceeds it, with no repeat	dir.c:189-190,205	contract
+ct01-020	T-17	bad2_dir_index_size.sqfs	seekdir:/bigdir:40903	0	index[0].size > 256 stops index use; no errno; the listing is still the tail from m2396.bin	dir.c:60-87,189-190	contract
+ct01-021	T-17	bad2_dir_index_nonmono.sqfs	seekdir:/bigdir:16400	0	non-increasing index values make the scan start inside a metadata block; no errno; the listing is truncated to what that scan emits	dir.c:60-87,189-190	contract
+ct01-022	T-17	bad2_dir_index_block_oob.sqfs	seekdir:/bigdir:8187	0	index[0].start_block beyond the image truncates the listing to zero entries; no errno	dir.c:60-87,189-190	contract
+ct01-030	T-18	bad2_lreg_size_negative.sqfs	stat_errno:/f_link.txt:EINVAL	EINVAL	LREG file_size has the high bit set; stat fails with EINVAL	inode.c:199-203; facts/format-inode.md §5	contract
+ct01-031	T-19	bad2_lreg_frag_blocksize.sqfs	stat_errno:/tail.bin:EINVAL	EINVAL	fragment valid and file_size == block_size; stat fails with EINVAL	inode.c:205-213; facts/format-inode.md §5	contract
+ct01-032	T-19	bad2_lreg_frag_zero_size.sqfs	stat_errno:/tail.bin:EINVAL	EINVAL	fragment valid and file_size == 0; stat fails with EINVAL	inode.c:205-213; facts/format-inode.md §5	contract
+ct01-033	T-20	bad2_lreg_frag_oob.sqfs	stat_errno:/tail.bin:EIO	EIO	fragment number equals fragments; stat fails with EIO	inode.c:204-224; fragment.c:43-56	contract
+ct01-034	T-20	bad2_lreg_frag_meta.sqfs	stat_errno:/tail.bin:EIO	EIO	the fragment item metadata block cannot be inflated; stat fails with EIO	inode.c:204-224; fragment.c:43-56; cache.c:344-358	contract
+ct01-035	T-20	bad2_lreg_frag_reserved.sqfs	stat_errno:/tail.bin:EIO	EIO	the fragment item size word has bit 25 set; stat fails with EIO	squashfs_fs.h:122-125; inode.c:204-224	contract
+ct01-036	T-21	bad2_biglist_meta_badgzip.sqfs	read_errno:/biglist.bin:8331264	EIO	block-list entry 2034 (file offset 2034*4096) is the first entry in the second inode metadata block, which cannot be inflated; pread fails with EIO	cache.c:344-358; block.c:351-355; file.c:162-202	contract
+ct01-037	T-21	bad2_biglist_data_oob.sqfs	read_errno:/biglist.bin	EIO	start_block is bytes_used; the first data block read fails with EIO	block.c:351-355,360-372; file.c:185-192	contract
 cf01-106	F-05	base_gzip_nofrag.sqfs	mount_smoke	0	a fragment-free image mounts and its root stat, readdir and read succeed	super.c:411-413	cross-image
