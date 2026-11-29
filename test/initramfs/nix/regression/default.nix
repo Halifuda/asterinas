@@ -22,7 +22,6 @@ let
     "memory"
     "process"
     "security"
-    "squashfs"
     "time"
   ];
 
