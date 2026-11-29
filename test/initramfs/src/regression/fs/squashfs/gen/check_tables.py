@@ -44,11 +44,12 @@ OPS = {
     "frag_read": (2, 3, 4, 5),
     "frag_tail": 4,
     "stat_errno": 3,
-    "pread_errno": 3,
+    "pread_errno": (3, 5),
     "stat_nofollow": 2,
     "readlink": (3, 4),
     "readlink_errno": (2, 3, 4, 5, 6, 7, 8, 9),
     "lookup_nofollow": 2,
+    "mmap_tail": 4,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -88,6 +89,7 @@ KEY_RE = {
     "readlink": r"readlink\.(errno|len|sha256|target)",
     "readlink_errno": r"readlink\.\d+\.errno",
     "lookup_nofollow": r"lookup\.(errno|is_link|mode)",
+    "mmap_tail": r"mmap\.(errno|file_size|len|sha256|tail_zero)",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
@@ -102,7 +104,7 @@ BASIS = {"contract", "measurement", "cross-image"}
 SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
                "readdir_ino", "readdir_small", "lookup", "pread",
                "read_empty", "frag_smoke", "frag_read", "frag_tail",
-               "stat_nofollow", "lookup_nofollow"}
+               "stat_nofollow", "lookup_nofollow", "mmap_tail"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
           "EOVERFLOW", "EILSEQ"}

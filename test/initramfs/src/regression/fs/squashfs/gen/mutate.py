@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Length-preserving patches and the fragment malformed-image recipes.
+"""Length-preserving patches and the malformed-image recipes.
 
 Usage: python3 -I -B mutate.py <source> <target> <offset> <hex-bytes>
 
 The single-field CLI is for ad-hoc probes. make_fragment_variants() derives the
-eleven bad1_frag_* images from one_frag_noID.sqfs and base_noI_noD.sqfs; every
-variant patches exactly one field and keeps the image length, so the table
-offsets and block lengths stay valid.
+eleven bad1_frag_* images from one_frag_noID.sqfs and base_noI_noD.sqfs;
+make_sparse_variants() derives the three mutated sparse images from
+three_b4k_nofrag_noD_noI.sqfs. Every variant patches exactly one field and
+keeps the image length, so the table offsets and block lengths stay valid.
 
 The reader below is a test tool, not a specification. It only locates records
 inside images whose inode metadata is uncompressed (mksquashfs -noI).
@@ -522,7 +523,36 @@ def parse_any(img, ref):
         inode["nlink"] = u32(raw, 16)
         if itype in (13, 14):
             inode["xattr"] = u32(raw, 20)
+    elif itype == 9:
+        raw, _ = img.meta_read(block, ref[1], EXT_FIXED[itype])
+        (inode["start_block"], inode["file_size"],
+         inode["sparse"]) = struct.unpack_from("<QQQ", raw, 16)
+        inode["nlink"] = u32(raw, 40)
+        inode["fragment"] = u32(raw, 44)
+        inode["frag_offset"] = u32(raw, 48)
+        inode["xattr"] = u32(raw, 52)
     return inode
+
+
+def u64(blob, off):
+    return struct.unpack_from("<Q", blob, off)[0]
+
+
+def block_items(img, inode):
+    """Returns the block-list items of a REG or LREG inode."""
+    if inode["type"] == 2:
+        fixed = REG_INODE_SIZE
+    elif inode["type"] == 9:
+        fixed = EXT_FIXED[9]
+    else:
+        raise SquashfsError("%s is not a regular file" % inode.get("type_name"))
+    if inode["fragment"] == INVALID_FRAG:
+        count = (inode["file_size"] + img.block_size - 1) // img.block_size
+    else:
+        count = inode["file_size"] >> img.block_log
+    raw, _ = img.meta_read(img.inode_table_start + inode["ref"][0],
+                           inode["ref"][1] + fixed, count * 4)
+    return list(struct.unpack("<%dI" % count, raw))
 
 
 def walk_all(img):
@@ -620,6 +650,62 @@ def make_twofive_variants(images_dir):
             "precondition failed: record metadata payload inflates")
     data = patch_field(base, record_block, "<H", header & 0x7FFF)
     _emit(images_dir, "bad25_inode_meta_badgzip", data)
+
+
+# --------------------------------------------------------- sparse variants
+
+SPARSE_BASE = "three_b4k_nofrag_noD_noI.sqfs"
+SPARSE_FIELD_OFF = 32
+LREG_FIXED_SIZE = 56
+TAILHOLE_ITEM_OFF = LREG_FIXED_SIZE + 3 * 4
+
+
+def make_sparse_variants(images_dir):
+    """Derives the three mutated sparse images from the -noD -noI base."""
+    base_path = os.path.join(images_dir, SPARSE_BASE)
+    with open(base_path, "rb") as handle:
+        base = handle.read()
+    img = Image(base_path)
+    walk = walk_all(img)
+
+    hole = walk["/f_hole100"]
+    require(hole["type"] == 9, "f_hole100 is an LREG inode")
+    require(hole["file_size"] == 100, "f_hole100 file_size is 100")
+    require(hole["sparse"] == 99, "f_hole100 sparse is 99")
+    require(block_items(img, hole) == [0],
+            "f_hole100 block list is one sparse item")
+    segments = field_at(img, hole, SPARSE_FIELD_OFF, 8)
+    data = patch_stream(base, segments, struct.pack("<Q", 101))
+    require(u64(data, segments[0]["abs"]) == 101,
+            "f_hole100 sparse is 101")
+    _emit(images_dir, "three_hole100_sparse101", data)
+
+    tail = walk["/f_tailhole16000"]
+    require(tail["type"] == 9, "f_tailhole16000 is an LREG inode")
+    require(tail["file_size"] == 16000, "f_tailhole16000 file_size is 16000")
+    require(block_items(img, tail) == [0x01001000, 0, 0, 0],
+            "f_tailhole16000 block list shape")
+    segments = field_at(img, tail, TAILHOLE_ITEM_OFF, 4)
+    data = patch_stream(base, segments, struct.pack("<I", 0x01000000))
+    require(u32(data, segments[0]["abs"]) == 0x01000000,
+            "f_tailhole16000 item 3 carries only bit 24")
+    _emit(images_dir, "three_tailhole_bit24", data)
+
+    eof = walk["/f_eof5000"]
+    big = walk["/f_bighole12m"]
+    require(eof["type"] == 2, "f_eof5000 is a REG inode")
+    require(big["type"] == 9, "f_bighole12m is an LREG inode")
+    shared = eof["start_block"]
+    require(big["start_block"] + 4096 == shared,
+            "f_bighole12m first block ends at f_eof5000")
+    items = block_items(img, big)
+    require(len(items) == 3072 and (items[0] & 0xFFFFFF) == 4096 and
+            all((item & 0xFFFFFF) == 0 for item in items[1:]),
+            "f_bighole12m block list is one data block plus tail holes")
+    require(base[shared:shared + 1] == b"E",
+            "the shared offset holds the f_eof5000 source byte")
+    data = patch_bytes(base, shared, b"Z")
+    _emit(images_dir, "three_tailhole_shared_byte", data)
 
 
 def main():

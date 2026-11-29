@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -27,6 +28,7 @@
 #define SQFS_READDIR_BUF 8192
 #define SQFS_SMALL_BUF 64
 #define SQFS_PREAD_MAX (1u << 20)
+#define SQFS_PAGE_SIZE 4096
 
 /* collect_dirents() results. Overflow is not an I/O error. */
 #define SQFS_DIR_OK 0
@@ -999,27 +1001,101 @@ static int op_stat_errno(const char *mount, const char *relative,
 }
 
 static int op_pread_errno(const char *mount, const char *relative,
+			  const char *offset_text, const char *count_text,
 			  struct sqfs_obs_set *obs)
 {
 	char path[SQFS_MAX_PATH];
-	char byte;
+	char *buffer;
+	off_t offset;
+	size_t count;
 	ssize_t got;
 	int fd;
 
 	if (join_path(path, sizeof(path), mount, relative) != 0)
 		return SQFS_OPS_FAILED;
+	offset = (off_t)strtoll(offset_text, NULL, 0);
+	count = (size_t)strtoull(count_text, NULL, 0);
+	if (count > SQFS_PREAD_MAX)
+		return SQFS_OPS_FAILED;
+	buffer = malloc(count > 0 ? count : 1);
+	if (buffer == NULL)
+		return SQFS_OPS_FAILED;
 	fd = open(path, O_RDONLY);
 	if (fd < 0) {
 		obs_errno(obs, "pread.errno", errno);
+		free(buffer);
 		return 0;
 	}
 	errno = 0;
-	got = pread(fd, &byte, 1, 0);
+	got = pread(fd, buffer, count, offset);
 	close(fd);
 	if (got < 0)
 		obs_errno(obs, "pread.errno", errno);
 	else
 		sqfs_obs_add(obs, "pread.errno", "0");
+	free(buffer);
+	return 0;
+}
+
+static int op_mmap_tail(const char *mount, const char *relative,
+			const char *offset_text, const char *count_text,
+			struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+	char *map;
+	off_t offset;
+	size_t map_len;
+	size_t tail_off;
+	size_t tail_len;
+	size_t index;
+	int all_zero = 1;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	offset = (off_t)strtoll(offset_text, NULL, 0);
+	map_len = (size_t)strtoull(count_text, NULL, 0);
+	if (map_len == 0 || map_len > SQFS_PREAD_MAX)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "mmap.errno", errno);
+		return 0;
+	}
+	if (fstat(fd, &status) != 0) {
+		obs_errno(obs, "mmap.errno", errno);
+		close(fd);
+		return 0;
+	}
+	if (offset % SQFS_PAGE_SIZE != 0 || status.st_size <= offset ||
+	    status.st_size >= offset + (off_t)map_len) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	map = mmap(NULL, map_len, PROT_READ, MAP_PRIVATE, fd, offset);
+	if (map == MAP_FAILED) {
+		obs_errno(obs, "mmap.errno", errno);
+		close(fd);
+		return 0;
+	}
+	tail_off = (size_t)(status.st_size - offset);
+	tail_len = map_len - tail_off;
+	for (index = 0; index < tail_len; index++) {
+		if (map[tail_off + index] != 0) {
+			all_zero = 0;
+			break;
+		}
+	}
+	sqfs_sha256_hex(map + tail_off, tail_len, hash);
+	sqfs_obs_add(obs, "mmap.errno", "0");
+	sqfs_obs_add(obs, "mmap.file_size", "%lld", (long long)status.st_size);
+	sqfs_obs_add(obs, "mmap.len", "%zu", tail_len);
+	sqfs_obs_add(obs, "mmap.sha256", "%s", hash);
+	sqfs_obs_add(obs, "mmap.tail_zero", "%d", all_zero);
+	munmap(map, map_len);
+	close(fd);
 	return 0;
 }
 
@@ -1176,8 +1252,17 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 	if (strcmp(parts[0], "stat_errno") == 0)
 		return nparts == 3 ? op_stat_errno(mount, parts[1], obs) :
 				     SQFS_OPS_BAD_ARITY;
-	if (strcmp(parts[0], "pread_errno") == 0)
-		return nparts == 3 ? op_pread_errno(mount, parts[1], obs) :
+	if (strcmp(parts[0], "pread_errno") == 0) {
+		if (nparts == 3)
+			return op_pread_errno(mount, parts[1], "0", "1", obs);
+		if (nparts == 5)
+			return op_pread_errno(mount, parts[1], parts[2],
+					      parts[3], obs);
+		return SQFS_OPS_BAD_ARITY;
+	}
+	if (strcmp(parts[0], "mmap_tail") == 0)
+		return nparts == 4 ? op_mmap_tail(mount, parts[1], parts[2],
+						  parts[3], obs) :
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "stat_nofollow") == 0)
 		return nparts == 2 ? op_stat_nofollow(mount, parts[1], obs) :

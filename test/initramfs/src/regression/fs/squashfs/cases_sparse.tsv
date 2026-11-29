@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MPL-2.0
+# Columns: case_id, rows, image, op, expected_errno, expected_result, anchor, basis
+cp01-001	P-01	three_b4k_nofrag.sqfs	stat:/f_hole100	0	an all-hole 100-byte file reports size 100 and one block	inode.c:231-232	measurement
+cp01-002	P-01	three_b4k_nofrag.sqfs	pread:/f_hole100:0:100	0	the all-hole 100-byte file reads back 100 zero bytes	file.c:468-470	measurement
+cp01-003	P-01	three_b4k_nofrag.sqfs	stat:/f_hole5000	0	an all-hole 5000-byte file reports one block	inode.c:231-232	measurement
+cp01-004	P-01	three_b4k_nofrag.sqfs	stat:/f_hole10000	0	an all-hole 10000-byte file reports one block	inode.c:231-232	measurement
+cp01-005	P-01	three_b4k_nofrag.sqfs	stat:/f_hole64k	0	an all-hole 65536-byte file reports one block	inode.c:231-232	measurement
+cp01-006	P-01	three_b4k_nofrag.sqfs	pread:/f_hole64k:0:65536	0	the all-hole 64 KiB file reads back 65536 zero bytes	file.c:468-470	measurement
+cp01-007	P-01	three_b4k_nofrag.sqfs	stat:/f_hole100001	0	an all-hole 100001-byte file reports one block	inode.c:231-232	measurement
+cp01-008	P-01	three_b1m_nofrag_hole5g.sqfs	stat:/f_hole5g	0	a 5 GiB all-hole file with 1 MiB blocks reports one block	inode.c:231-232	measurement
+cp01-009	P-01	three_b1m_nofrag_hole5g.sqfs	pread:/f_hole5g:1073745920:4096	0	a 4 KiB window inside the 5 GiB hole reads zero bytes	file.c:468-470	measurement
+cp01-010	P-02	three_hole100_sparse101.sqfs	stat:/f_hole100	0	sparse greater than file_size wraps st_blocks to zero	inode.c:231-232	measurement
+cp01-011	P-03	three_b4k_nofrag.sqfs	pread:/f_midhole16k:0:16384	0	the whole 16 KiB file with two middle holes reads back	file.c:456-460	measurement
+cp01-012	P-03	three_b4k_nofrag_noD_noI.sqfs	pread:/f_midhole16k:0:16384	0	the uncompressed-metadata image reads the same 16 KiB content	file.c:456-460	measurement
+cp01-013	P-03	three_b4k_nofrag.sqfs	pread:/f_midhole16k:4096:8192	0	the two zero-length block-list items read 8192 zero bytes	file.c:456-460	measurement
+cp01-014	P-03	three_b1m_nofrag_midhole.sqfs	pread:/f_midhole3m:1052672:4096	0	a 4 KiB window inside the 1 MiB middle hole reads zero	file.c:456-460	measurement
+cp01-015	P-04	three_b4k_nofrag.sqfs	pread:/f_midhole16k:12288:4096	0	the block after two zero-length items reads the source tail	file.c:329-364	measurement
+cp01-016	P-04	three_b4k_nofrag_noD_noI.sqfs	pread:/f_midhole16k:12288:4096	0	the uncompressed image reads the same tail after the holes	file.c:329-364	measurement
+cp01-017	P-05,P-06	three_b4k_nofrag.sqfs	pread:/f_tailhole16000:12288:3712	0	the final zero-length block reads 3712 zero bytes to EOF	file.c:488-500	measurement
+cp01-018	P-05	three_b4k_nofrag_noD_noI.sqfs	pread:/f_bighole12m:12578816:4096	0	the last block of the 12 MiB hole reads zero	file.c:488-500	measurement
+cp01-019	P-05	three_tailhole_shared_byte.sqfs	pread:/f_bighole12m:12578816:4096	0	the shared-byte image still reads the 12 MiB tail hole as zero	file.c:488-500	measurement
+cp01-020	P-05	three_tailhole_shared_byte.sqfs	pread:/f_eof5000:0:1	0	the later file observes the mutated shared byte	file.c:488-500	measurement
+cp01-021	P-06	three_b4k_nofrag.sqfs	mmap_tail:/f_eof5000:4096:4096	0	mmap of the last page reads the tail beyond EOF as zero	file.c:498-500	measurement
+cp01-022	P-06	three_b4k_nofrag.sqfs	mmap_tail:/f_tailhole16000:12288:4096	0	mmap of the last page reads the tail beyond EOF as zero	file.c:498-500	measurement
+cp01-023	P-07	three_tailends_hole_frag.sqfs	stat:/f_hole_frag_tail	0	a fragment-tail file with a middle hole reports size 322144 and 374 blocks	inode.c:205-232	measurement
+cp01-024	P-07	three_tailends_hole_frag.sqfs	pread:/f_hole_frag_tail:0:322144	0	the data block, middle hole and fragment tail read back in full	file.c:480-493	measurement
+cp01-025	P-07	three_tailends_hole_frag.sqfs	pread:/f_hole_frag_tail:131072:131072	0	the 128 KiB middle hole reads zero	file.c:480-493	measurement
+cp01-026	P-08	three_b4k_nofrag.sqfs	pread:/f_bighole12m:8384512:4096	0	the block just before the meta index slot reads zero	file.c:216-221	measurement
+cp01-027	P-08	three_b4k_nofrag.sqfs	pread:/f_bighole12m:8388608:4096	0	the first block at the meta index slot reads zero	file.c:229-317	measurement
+cp01-028	P-08	three_b4k_nofrag.sqfs	pread:/f_bighole12m:10240000:4096	0	a block after the slot still reads zero	file.c:229-317	measurement
+cp01-029	P-08	three_b4k_nofrag.sqfs	pread:/f_bighole12m:12578816:4096	0	the final block after the slot reads zero	file.c:229-317	measurement
+cp01-030	P-09	three_tailhole_bit24.sqfs	stat:/f_tailhole16000	0	stat still succeeds when a block-list item has bit 24 set	inode.c:303-306	measurement
+cp01-031	P-09	three_tailhole_bit24.sqfs	pread_errno:/f_tailhole16000:12288:4096:EIO	EIO	reading the page covering the bit-24 zero-length block fails with EIO	file.c:484-491	contract
+cp01-032	P-09	three_tailhole_bit24.sqfs	pread:/f_tailhole16000:0:12288	0	reading the blocks before the bit-24 item still succeeds	file.c:484-491	measurement
+cp01-033	P-09	three_tailhole_bit24.sqfs	pread_errno:/f_tailhole16000:12288:1:EIO	EIO	reading one byte in the bit-24 page fails with EIO	file.c:484-491	contract
+cp01-034	P-06	three_b4k_nofrag.sqfs	pread:/f_eof5000:4096:904	0	pread of the visible part of the last page returns the source bytes	file.c:476-478	measurement
