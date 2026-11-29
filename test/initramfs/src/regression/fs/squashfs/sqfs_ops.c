@@ -772,6 +772,230 @@ static int op_read_empty(const char *mount, const char *relative,
 	return 0;
 }
 
+/* ---------------------------------------------------------- fragment ops */
+
+static int read_frag_file(const char *mount, const char *relative, size_t index,
+			  struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char key[SQFS_OBS_KEY_LEN];
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+	char *buffer;
+	ssize_t total = 0;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		snprintf(key, sizeof(key), "frag.read.%zu.errno", index);
+		obs_errno(obs, key, errno);
+		return 0;
+	}
+	if (fstat(fd, &status) != 0 || status.st_size < 0 ||
+	    status.st_size > (off_t)SQFS_PREAD_MAX) {
+		snprintf(key, sizeof(key), "frag.read.%zu.errno", index);
+		obs_errno(obs, key, errno != 0 ? errno : EIO);
+		close(fd);
+		return 0;
+	}
+	buffer = malloc(status.st_size > 0 ? (size_t)status.st_size : 1);
+	if (buffer == NULL) {
+		close(fd);
+		return SQFS_OPS_FAILED;
+	}
+	while (total < status.st_size) {
+		ssize_t nread = read(fd, buffer + total,
+				     (size_t)(status.st_size - total));
+
+		if (nread < 0) {
+			snprintf(key, sizeof(key), "frag.read.%zu.errno",
+				 index);
+			obs_errno(obs, key, errno);
+			close(fd);
+			free(buffer);
+			return 0;
+		}
+		if (nread == 0)
+			break;
+		total += nread;
+	}
+	close(fd);
+	if (total != status.st_size) {
+		snprintf(key, sizeof(key), "frag.read.%zu.errno", index);
+		obs_errno(obs, key, EIO);
+		free(buffer);
+		return 0;
+	}
+	sqfs_sha256_hex(buffer, (size_t)total, hash);
+	snprintf(key, sizeof(key), "frag.read.%zu.size", index);
+	sqfs_obs_add(obs, key, "%zd", total);
+	snprintf(key, sizeof(key), "frag.read.%zu.sha256", index);
+	sqfs_obs_add(obs, key, "%s", hash);
+	free(buffer);
+	return 0;
+}
+
+static int count_root_entries(const char *path)
+{
+	char buffer[SQFS_READDIR_BUF];
+	int count = 0;
+	int fd;
+
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0)
+		return -1;
+	for (;;) {
+		long nread =
+			syscall(SYS_getdents64, fd, buffer, sizeof(buffer));
+		long position = 0;
+
+		if (nread < 0) {
+			close(fd);
+			return -1;
+		}
+		if (nread == 0)
+			break;
+		while (position < nread) {
+			struct linux_dirent64 *dirent =
+				(struct linux_dirent64 *)(buffer + position);
+
+			if (dirent->d_reclen == 0 ||
+			    position + dirent->d_reclen > nread) {
+				close(fd);
+				return -1;
+			}
+			count++;
+			position += dirent->d_reclen;
+		}
+	}
+	close(fd);
+	return count;
+}
+
+static int op_frag_smoke(const char *mount, char **parts, int nparts,
+			 struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+	int entries;
+	int index;
+
+	if (join_path(path, sizeof(path), mount, "/") != 0)
+		return SQFS_OPS_FAILED;
+	errno = 0;
+	if (stat(path, &status) != 0) {
+		obs_errno(obs, "frag.smoke.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "frag.smoke.errno", "0");
+	sqfs_obs_add(obs, "frag.smoke.root.mode", "%u",
+		     (unsigned int)status.st_mode);
+	sqfs_obs_add(obs, "frag.smoke.root.size", "%lld",
+		     (long long)status.st_size);
+	sqfs_obs_add(obs, "frag.smoke.root.nlink", "%llu",
+		     (unsigned long long)status.st_nlink);
+	entries = count_root_entries(path);
+	sqfs_obs_add(obs, "frag.smoke.root.entries", "%d", entries);
+	for (index = 1; index < nparts; index++)
+		read_frag_file(mount, parts[index], (size_t)(index - 1), obs);
+	return 0;
+}
+
+static int op_frag_read(const char *mount, char **parts, int nparts,
+			struct sqfs_obs_set *obs)
+{
+	int index;
+
+	for (index = 1; index < nparts; index++)
+		read_frag_file(mount, parts[index], (size_t)(index - 1), obs);
+	return 0;
+}
+
+static int op_frag_tail(const char *mount, const char *relative,
+			const char *offset_text, const char *count_text,
+			struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	char *buffer;
+	off_t offset;
+	size_t count;
+	ssize_t got;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	offset = (off_t)strtoll(offset_text, NULL, 0);
+	count = (size_t)strtoull(count_text, NULL, 0);
+	if (count > SQFS_PREAD_MAX)
+		return SQFS_OPS_FAILED;
+	buffer = malloc(count > 0 ? count : 1);
+	if (buffer == NULL)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "frag.tail.errno", errno);
+		free(buffer);
+		return 0;
+	}
+	errno = 0;
+	got = pread(fd, buffer, count, offset);
+	close(fd);
+	if (got < 0) {
+		obs_errno(obs, "frag.tail.errno", errno);
+		free(buffer);
+		return 0;
+	}
+	sqfs_sha256_hex(buffer, (size_t)got, hash);
+	sqfs_obs_add(obs, "frag.tail.size", "%zd", got);
+	sqfs_obs_add(obs, "frag.tail.sha256", "%s", hash);
+	free(buffer);
+	return 0;
+}
+
+static int op_stat_errno(const char *mount, const char *relative,
+			 struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	errno = 0;
+	if (stat(path, &status) != 0)
+		obs_errno(obs, "stat.errno", errno);
+	else
+		sqfs_obs_add(obs, "stat.errno", "0");
+	return 0;
+}
+
+static int op_pread_errno(const char *mount, const char *relative,
+			  struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	char byte;
+	ssize_t got;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "pread.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	got = pread(fd, &byte, 1, 0);
+	close(fd);
+	if (got < 0)
+		obs_errno(obs, "pread.errno", errno);
+	else
+		sqfs_obs_add(obs, "pread.errno", "0");
+	return 0;
+}
+
 /* --------------------------------------------------------------- dispatch */
 
 int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
@@ -826,6 +1050,24 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "read_empty") == 0)
 		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "frag_smoke") == 0)
+		return (nparts >= 2 && nparts <= 5) ?
+			       op_frag_smoke(mount, parts, nparts, obs) :
+			       SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "frag_read") == 0)
+		return (nparts >= 2 && nparts <= 5) ?
+			       op_frag_read(mount, parts, nparts, obs) :
+			       SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "frag_tail") == 0)
+		return nparts == 4 ? op_frag_tail(mount, parts[1], parts[2],
+						  parts[3], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "stat_errno") == 0)
+		return nparts == 3 ? op_stat_errno(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "pread_errno") == 0)
+		return nparts == 3 ? op_pread_errno(mount, parts[1], obs) :
 				     SQFS_OPS_BAD_ARITY;
 	return SQFS_OPS_UNKNOWN;
 }

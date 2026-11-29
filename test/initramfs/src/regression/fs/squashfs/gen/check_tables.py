@@ -40,6 +40,11 @@ OPS = {
     "mount_errno": (1, 2),
     "pread": 4,
     "read_empty": 2,
+    "frag_smoke": (2, 3, 4, 5),
+    "frag_read": (2, 3, 4, 5),
+    "frag_tail": 4,
+    "stat_errno": 3,
+    "pread_errno": 3,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -66,6 +71,13 @@ KEY_RE = {
     "mount_errno": r"mount_errno\.errno",
     "pread": r"pread\.(errno|size|sha256)",
     "read_empty": r"read_empty\.(errno|size|sha256|st_size|st_blocks)",
+    "frag_smoke":
+    r"(frag\.smoke\.(errno|root\.(mode|size|nlink|entries))|"
+    r"frag\.read\.\d+\.(size|sha256))",
+    "frag_read": r"frag\.read\.\d+\.(size|sha256)",
+    "frag_tail": r"frag\.tail\.(errno|size|sha256)",
+    "stat_errno": r"stat\.errno",
+    "pread_errno": r"pread\.errno",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
@@ -79,7 +91,7 @@ REL_KEY = {
 BASIS = {"contract", "measurement", "cross-image"}
 SUCCESS_OPS = {"mount_smoke", "stat", "statfs", "readdir", "readdir_dot",
                "readdir_ino", "readdir_small", "lookup", "pread",
-               "read_empty"}
+               "read_empty", "frag_smoke", "frag_read", "frag_tail"}
 ERRNOS = {"0", "EPERM", "ENOENT", "EIO", "EACCES", "EEXIST", "ENOTDIR",
           "EINVAL", "ENAMETOOLONG", "ENOTEMPTY", "EROFS", "ENXIO",
           "EOVERFLOW"}
@@ -238,6 +250,13 @@ def main():
             if len(parts) == 2 and parts[1] != expected_errno:
                 problems.append("%s: mount_errno arg %r != errno %r" %
                                 (case_id, parts[1], expected_errno))
+        if word in ("stat_errno", "pread_errno"):
+            if expected_errno == "0":
+                problems.append("%s: %s needs a failing errno" %
+                                (case_id, word))
+            if parts[-1] != expected_errno:
+                problems.append("%s: op suffix %r != errno %r" %
+                                (case_id, parts[-1], expected_errno))
 
         if not result or not anchor or not basis:
             problems.append("%s: empty result, anchor or basis" % case_id)

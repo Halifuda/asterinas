@@ -1,1 +1,4 @@
 base_gzip_nofrag.sqfs
+one_frag.sqfs
+one_frag_multi.sqfs
+base_noI_noD.sqfs

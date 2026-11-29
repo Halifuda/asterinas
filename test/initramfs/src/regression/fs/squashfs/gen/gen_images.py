@@ -73,17 +73,23 @@ def selected_images(select, recipes):
     return names
 
 
-def load_recipes():
-    """Merges the IMAGES maps of every recipes_*.py module."""
-    recipes = {}
-    paths = sorted(glob.glob(os.path.join(HERE, "recipes_*.py")))
-    for path in paths:
+def load_recipe_modules():
+    """Loads every recipes_*.py module in name order."""
+    modules = []
+    for path in sorted(glob.glob(os.path.join(HERE, "recipes_*.py"))):
         name = os.path.basename(path)[:-3]
-        module = load_module(name, path)
-        for image, options in module.IMAGES.items():
+        modules.append(load_module(name, path))
+    return modules
+
+
+def merge_recipes(modules):
+    """Merges the IMAGES maps of the loaded recipe modules."""
+    recipes = {}
+    for module in modules:
+        for image, spec in module.IMAGES.items():
             if image in recipes:
                 raise SystemExit("duplicate recipe for %s" % image)
-            recipes[image] = options
+            recipes[image] = spec
     return recipes
 
 
@@ -135,7 +141,8 @@ def main():
 
     source_tree = load_module("source_tree",
                               os.path.join(HERE, "source_tree.py"))
-    recipes = load_recipes()
+    modules = load_recipe_modules()
+    recipes = merge_recipes(modules)
     names = selected_images(args.select, recipes)
 
     out = os.path.abspath(args.out)
@@ -150,14 +157,29 @@ def main():
     tree = os.path.join(stage, "_tree")
     os.makedirs(tree)
     src, pseudo = source_tree.write(tree)
+    for module in modules:
+        prepare = getattr(module, "prepare", None)
+        if prepare is not None:
+            prepare(tree)
 
     for name in names:
+        spec = recipes[name]
+        if isinstance(spec, dict):
+            if spec.get("derived"):
+                continue
+            build_src = os.path.join(tree, spec.get("source", "src"))
+            build_pseudo = os.path.join(tree, spec.get("pseudo", "pseudo.txt"))
+            options = spec.get("options", [])
+        else:
+            build_src = src
+            build_pseudo = pseudo
+            options = spec
         target = os.path.join(stage, name)
-        command = [tool, src, target, "-noappend", "-all-root",
+        command = [tool, build_src, target, "-noappend", "-all-root",
                    "-processors", "1", "-mkfs-time", "1700000000",
                    "-all-time", "1700000000", "-root-time", "1700000000",
-                   "-pseudo-override", "-pf", pseudo, "-no-progress"]
-        command.extend(recipes[name])
+                   "-pseudo-override", "-pf", build_pseudo, "-no-progress"]
+        command.extend(options)
         log_path = os.path.join(reference, name + ".mksquashfs.txt")
         with open(log_path, "w", encoding="utf-8") as log:
             result = subprocess.run(command, stdout=log,
@@ -168,6 +190,17 @@ def main():
                              (name, log_path))
         print("built %s %s %d" % (name, sha256_file(target),
                                   os.path.getsize(target)))
+
+    for module in modules:
+        post_build = getattr(module, "post_build", None)
+        if post_build is not None:
+            post_build(stage, names)
+    for name in names:
+        spec = recipes[name]
+        if isinstance(spec, dict) and spec.get("derived"):
+            target = os.path.join(stage, name)
+            print("derived %s %s %d" % (name, sha256_file(target),
+                                        os.path.getsize(target)))
 
     with open(os.path.join(stage, "mksquashfs.version"), "w",
               encoding="utf-8", newline="\n") as handle:
