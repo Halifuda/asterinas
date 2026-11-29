@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MPL-2.0
+# Columns: case_id, rows, image, op, expected_errno, expected_result, anchor, basis
+cm01-001	M-01	seven_meta_len_zero.sqfs	mount_errno:EIO	EIO	mount fails with EIO	block.c:329-345,351-352	contract
+cm01-002	M-01	seven_meta_len_over.sqfs	mount_errno:EIO	EIO	mount fails with EIO	block.c:329-345,351-352	contract
+cm01-003	M-02	seven_inode_truncated.sqfs	mount_errno:EIO	EIO	mount fails with EIO	cache.c:344-358	contract
+cm01-004	M-03	seven_dir_count_256.sqfs	readdir:/bigdir	0	readdir returns the listed entries then EOF with no errno	dir.c:162-165,213-216	contract
+cm01-005	M-04	seven_dir_name_256.sqfs	readdir:/	0	readdir returns the listed entries then EOF with no errno	dir.c:176-180,213-216	contract
+cm01-006	M-04	seven_dir_name_256.sqfs	lookup_errno:/f_empty.bin:EIO	EIO	lookup fails with EIO	dir.c:176-180,213-216	contract
+cm01-007	M-05	seven_dir_type_8.sqfs	readdir:/	0	readdir returns the listed entries then EOF with no errno	dir.c:195-198	contract
+cm01-008	M-05	seven_dir_type_8.sqfs	lookup:/f_empty.bin	0	lookup succeeds	dir.c:195-198	contract
+cm01-009	M-06	seven_dir_name_nonutf8.sqfs	readdir_errno:/:48:EIO	EIO	readdir returns the listed entries then EIO	dir.c:200-205	contract
+cm01-010	M-07	seven_dir_ino_zero.sqfs	readdir_errno:/:48:EIO	EIO	readdir returns the listed entries then EIO	dir.c:193-198	contract
+cm01-011	M-07	seven_dir_ino_over.sqfs	readdir_errno:/:48:EIO	EIO	readdir returns the listed entries then EIO	dir.c:193-198	contract
+cm01-012	M-08	seven_blist_reserved.sqfs	stat:/f_oneblock.bin	0	stat succeeds	file.c:186-190	contract
+cm01-013	M-08	seven_blist_reserved.sqfs	pread_errno:/f_oneblock.bin:EIO	EIO	pread fails with EIO	file.c:186-190	contract
+cm01-014	M-09	seven_blist_over_size.sqfs	stat:/f_oneblock.bin	0	stat succeeds	block.c:351-355	contract
+cm01-015	M-09	seven_blist_over_size.sqfs	pread_errno:/f_oneblock.bin:EIO	EIO	pread fails with EIO	block.c:351-355	contract
+cm01-016	M-10	seven_sparse_meta_bad.sqfs	pread:/f_hole5g:0:4096	0	pread succeeds with the recorded sha256	file.c:185-192,456-460,488-490	contract
+cm01-017	M-10	seven_sparse_meta_bad.sqfs	pread_errno_at:/f_hole5g:2147483648:EIO	EIO	pread at the recorded offset fails with EIO	file.c:185-192,456-460,488-490	contract
+cm01-018	M-11	seven_xattr_ids_zero.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	xattr_id.c:74-129	contract
+cm01-019	M-11	seven_xattr_ids_len.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	xattr_id.c:74-129	contract
+cm01-020	M-11	seven_xattr_ids_wrap.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	xattr_id.c:74-129	contract
+cm01-021	M-12	seven_frag_index_overflow.sqfs	mount_errno:EINVAL	EINVAL	mount fails with EINVAL	fragment.c:66,74-75	contract
+cm01-022	M-13	seven_fragment_zero_size.sqfs	stat_errno:/t_shared_a.txt:EIO	EIO	stat fails with EIO	block.c:298-307	contract
+cm01-023	M-14	seven_xattr_record_trunc.sqfs	stat_nofollow:/longselinux.txt	0	stat succeeds	xattr.c:44-96,122-181	contract
+cm01-024	M-14	seven_xattr_record_trunc.sqfs	list:/longselinux.txt:0:root	EIO	listxattr fails with EIO	xattr.c:44-96,122-181	contract
+cm01-025	M-14	seven_xattr_record_trunc.sqfs	get:/longselinux.txt:security.selinux:0:root	EIO	getxattr fails with EIO	xattr.c:44-96,122-181	contract
+cm01-026	M-15	seven_xattr_ool_bad.sqfs	stat_nofollow:/a.txt	0	stat succeeds	xattr.c:148-164	contract
+cm01-027	M-15	seven_xattr_ool_bad.sqfs	list:/a.txt:0:root	0	listxattr succeeds	xattr.c:148-164	contract
+cm01-028	M-15	seven_xattr_ool_bad.sqfs	get:/a.txt:user.long:0:root	EIO	getxattr fails with EIO	xattr.c:148-164	contract
+cm01-029	M-16	seven_xattr_vsize_big.sqfs	stat_nofollow:/a.txt	0	stat succeeds	xattr.c:93-96,166-181	contract
+cm01-030	M-16	seven_xattr_vsize_big.sqfs	list:/a.txt:0:root	EIO	listxattr fails with EIO	xattr.c:93-96,166-181	contract
+cm01-031	M-16	seven_xattr_vsize_big.sqfs	get:/a.txt:user.short:0:root	EIO	getxattr fails with EIO	xattr.c:93-96,166-181	contract
+cm01-032	M-17	seven_xattr_ref_out.sqfs	stat_errno:/a.txt:EINVAL	EINVAL	stat fails with EINVAL	xattr_id.c:126-129	contract
+cm01-033	M-17	seven_xattr_ref_out.sqfs	list:/a.txt:0:root	EINVAL	listxattr fails with EINVAL	xattr_id.c:126-129	contract
+cm01-034	M-17	seven_xattr_ref_out.sqfs	get:/a.txt:user.short:0:root	EINVAL	getxattr fails with EINVAL	xattr_id.c:126-129	contract
+cm01-035	M-17	seven_xattr_ref_out.sqfs	names:/	0	readdir names match	xattr_id.c:126-129	contract
+cm01-036	M-19	seven_root_offset_8192.sqfs	mount_errno:EIO	EIO	mount fails with EIO	super.c:287-290	contract
+cm01-037	M-20	twofive_ext.sqfs	special_read:/fifo0	0	open and read return 0 bytes with no errno	core/fs/file/inode_handle.rs:292-307	contract
+cm01-038	M-20	twofive_ext.sqfs	special_read:/bd0	0	open and read return 0 bytes with no errno	core/fs/file/inode_handle.rs:292-307	contract
+cm01-039	M-20	twofive_ext.sqfs	special_read:/cd0	0	open and read return 0 bytes with no errno	core/fs/file/inode_handle.rs:292-307	contract
+cm01-040	M-21	twofive_ext.sqfs	special_read:/sock0	ENXIO	open fails with ENXIO; read is unreachable	fs/inode.c:208-211	contract

@@ -1728,6 +1728,99 @@ static int op_names(const char *mount, const char *relative,
 	return 0;
 }
 
+static int op_special_read(const char *mount, const char *relative,
+			   struct sqfs_obs_set *obs)
+{
+	char buffer[4096];
+	char path[SQFS_MAX_PATH];
+	ssize_t read1;
+	ssize_t read2;
+	ssize_t read3;
+	int error = 0;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_NONBLOCK);
+	if (fd < 0) {
+		sqfs_obs_add(obs, "special.open", "-1");
+		obs_errno(obs, "special.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "special.open", "0");
+	read1 = read(fd, buffer, sizeof(buffer));
+	if (read1 < 0)
+		error = errno;
+	read2 = read(fd, buffer, 0);
+	if (read2 < 0)
+		error = errno;
+	read3 = read(fd, buffer, sizeof(buffer));
+	if (read3 < 0)
+		error = errno;
+	close(fd);
+	obs_errno(obs, "special.errno", error);
+	sqfs_obs_add(obs, "special.read1", "%zd", read1);
+	sqfs_obs_add(obs, "special.read2", "%zd", read2);
+	sqfs_obs_add(obs, "special.read3", "%zd", read3);
+	return 0;
+}
+
+static int op_readdir_errno(const char *mount, const char *relative,
+			    const char *size_text, struct sqfs_obs_set *obs)
+{
+	char buffer[512];
+	char path[SQFS_MAX_PATH];
+	size_t buffer_size;
+	size_t count = 0;
+	size_t index;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	buffer_size = (size_t)strtoull(size_text, NULL, 0);
+	if (buffer_size == 0 || buffer_size > sizeof(buffer))
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir_errno.errno", errno);
+		return 0;
+	}
+	for (;;) {
+		long nread = syscall(SYS_getdents64, fd, buffer, buffer_size);
+		long position = 0;
+
+		if (nread < 0) {
+			obs_errno(obs, "readdir_errno.errno", errno);
+			break;
+		}
+		if (nread == 0) {
+			sqfs_obs_add(obs, "readdir_errno.errno", "0");
+			break;
+		}
+		while (position < nread) {
+			struct linux_dirent64 *dirent =
+				(struct linux_dirent64 *)(buffer + position);
+
+			if (count < SQFS_MAX_ENTS) {
+				snprintf(obs->ents[count].name,
+					 sizeof(obs->ents[count].name), "%s",
+					 dirent->d_name);
+				obs->ents[count].type = dirent->d_type;
+				obs->ents[count].ino =
+					(unsigned long long)dirent->d_ino;
+			}
+			count++;
+			position += dirent->d_reclen;
+		}
+	}
+	close(fd);
+	sqfs_obs_add(obs, "entries", "%zu",
+		     count < SQFS_MAX_ENTS ? count : SQFS_MAX_ENTS);
+	for (index = 0; index < count && index < SQFS_MAX_ENTS; index++)
+		add_ent_name(obs, index);
+	return 0;
+}
+
 static int op_mmap_tail(const char *mount, const char *relative,
 			const char *offset_text, const char *count_text,
 			struct sqfs_obs_set *obs)
@@ -1961,6 +2054,17 @@ int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "names") == 0)
 		return nparts == 2 ? op_names(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "special_read") == 0)
+		return nparts == 2 ? op_special_read(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "pread_errno_at") == 0)
+		return nparts == 4 ? op_pread_errno(mount, parts[1], parts[2],
+						    "1", obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readdir_errno") == 0)
+		return nparts == 4 ? op_readdir_errno(mount, parts[1], parts[2],
+						      obs) :
 				     SQFS_OPS_BAD_ARITY;
 	if (strcmp(parts[0], "read_empty") == 0)
 		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :

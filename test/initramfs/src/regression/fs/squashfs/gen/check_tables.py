@@ -58,6 +58,9 @@ OPS = {
     "set": 5,
     "remove": 4,
     "names": 2,
+    "special_read": 2,
+    "pread_errno_at": 4,
+    "readdir_errno": 4,
 }
 
 # op word -> regular expression for an eq key emitted by sqfs_ops.c.
@@ -111,6 +114,11 @@ KEY_RE = {
     "set": r"xattr\.errno",
     "remove": r"xattr\.errno",
     "names": r"names\.(errno|count|ent\d+)",
+    "special_read":
+    r"special\.(errno|open|read1|read2|read3)",
+    "pread_errno_at": r"pread\.errno",
+    "readdir_errno":
+    r"(readdir_errno\.errno|entries|ent\d+\.name)",
 }
 
 # The three relations sqfs_common.c implements; review MF5 narrowed the
