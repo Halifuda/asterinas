@@ -15,10 +15,39 @@
 //! A fetch is lent the image of the mount it is asked for and borrows it for that
 //! call, so the opened image exists once per mount and lives with the filesystem
 //! rather than with the cache.
+//!
+//! The cache is bounded at eight entries, and no entry decodes past the metadata
+//! block size, so the resident bytes stay at most 64 KiB.
+//! Reclaim is CLOCK with a second chance: a hit grants its entry one more sweep,
+//! and a later sweep drops an entry that no reader holds.
+//! A reader's `Arc` pins the entry it holds, so a sweep over entries that are all
+//! pinned ends above the bound instead of waiting for one to go away, and the next
+//! publish sweeps again.
+//!
+//! # Locking
+//!
+//! One mutex guards the entries, their reference marks, and the order a sweep
+//! visits them.
+//! A fetch takes it to look the position up and to mark a hit, releases it, reads
+//! the image and decompresses with no lock held, then takes it again to publish the
+//! block and to reclaim.
+//! None of those three sections overlaps the device read, the decompressor, or
+//! another lock.
+//!
+//! A miss never waits for another fetch of the same position.
+//! Two callers may both read and decompress the block, and the second publish
+//! replaces the first with bytes that are identical, because the image is read-only
+//! and one position names one payload.
+//! Nothing here waits for a cache slot or for a reader; a fetch either hits, or
+//! reads, decompresses, and publishes.
 
 #![short_vis_path::add(squashfs)]
 
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+    vec::Vec,
+};
 
 use super::{
     super::format::{
@@ -29,6 +58,13 @@ use super::{
     image::Image,
 };
 use crate::prelude::*;
+
+/// Bound the cache at eight entries.
+///
+/// Eight entries of at most 8192 bytes each cap the decoded bytes at 64 KiB.
+/// The bound is on entries rather than bytes because every entry is one decoded
+/// metadata block; without it a mount would keep every block it ever reads.
+const CACHED_BLOCK_LIMIT: usize = 8;
 
 /// Produced by: MetadataCache::fetch. Users: MetadataReader::read_exact.
 pub(super) struct MetadataBlock {
@@ -63,21 +99,53 @@ impl MetadataBlock {
     }
 }
 
+/// Hold one published block and its CLOCK reference mark.
+///
+/// A true mark grants the entry one sweep of grace: that sweep clears the mark,
+/// and only a later visit may drop the entry.
+/// A reader holds its own `Arc`, so the sweep can drop an entry without freeing
+/// bytes the reader still uses; the strong count keeps such an entry pinned.
+/// This blocks two mistakes: dropping a block a reader is still reading, and
+/// treating the reference mark as a pin, which would keep a hit entry resident
+/// forever.
+struct CacheEntry {
+    /// Hold the decoded block.
+    block: Arc<MetadataBlock>,
+    /// Record the second chance granted by a hit or a publish.
+    referenced: bool,
+}
+
+/// Hold the entries and the order a sweep visits them.
+///
+/// Every key in `clock` that is still in `blocks` names a published entry.
+/// A key left in `clock` after its entry was dropped names no entry and is skipped.
+/// This blocks two mistakes: dropping one key twice, and taking a stale ring key
+/// for a live entry.
+struct CacheInner {
+    /// Hold the published entries by their image position.
+    blocks: BTreeMap<ImageOffset, CacheEntry>,
+    /// Hold the keys in the order a sweep reaches them, oldest first.
+    clock: VecDeque<ImageOffset>,
+}
+
 /// Owner: fs::Squashfs. Users: MetadataReader, DirCursor, BlockListCursor.
 pub(in squashfs) struct MetadataCache {
-    blocks: Mutex<BTreeMap<ImageOffset, Arc<MetadataBlock>>>,
+    inner: Mutex<CacheInner>,
 }
 
 impl MetadataCache {
     /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new() -> Self {
         Self {
-            blocks: Mutex::new(BTreeMap::new()),
+            inner: Mutex::new(CacheInner {
+                blocks: BTreeMap::new(),
+                clock: VecDeque::new(),
+            }),
         }
     }
 
     /// Caller: MetadataReader::read_exact, IdTable::value. Callee: Decompressor::decompress,
-    /// MetadataBlockHeader::decode.
+    /// MetadataBlockHeader::decode, CacheInner::reclaim.
     pub(super) fn fetch(
         &self,
         image: &Image,
@@ -85,9 +153,11 @@ impl MetadataCache {
         decompressor: &Decompressor,
     ) -> Result<Arc<MetadataBlock>> {
         {
-            let blocks = self.blocks.lock();
-            if let Some(block) = blocks.get(&block_position) {
-                return Ok(Arc::clone(block));
+            let mut inner = self.inner.lock();
+            if let Some(entry) = inner.blocks.get_mut(&block_position) {
+                // A hit earns the entry one more sweep before it can be dropped.
+                entry.referenced = true;
+                return Ok(Arc::clone(&entry.block));
             }
         }
 
@@ -119,10 +189,69 @@ impl MetadataCache {
             decoded_bytes,
             next_block_position,
         });
-        self.blocks
-            .lock()
-            .insert(block_position, Arc::clone(&block));
+        {
+            let mut inner = self.inner.lock();
+            inner.blocks.insert(
+                block_position,
+                CacheEntry {
+                    block: Arc::clone(&block),
+                    referenced: true,
+                },
+            );
+            // Publishing and reclaiming share one short section, so no reader sees
+            // an entry that was published but never swept.
+            inner.reclaim(block_position);
+        }
 
         Ok(block)
+    }
+}
+
+impl CacheInner {
+    /// Reclaim entries after `published` was inserted, never waiting for one.
+    ///
+    /// `published` goes to the back of the sweep order.
+    /// A sweep runs only while `blocks` holds more than `CACHED_BLOCK_LIMIT`
+    /// entries, so a publish within the bound touches no mark.
+    /// A sweep visits at most as many keys as `clock` holds, clears each entry's
+    /// reference mark, and drops the first entry that is neither marked nor pinned;
+    /// a pinned entry is one whose block has more than one strong reference, the
+    /// cache's own plus a reader's.
+    /// A sweep that finds only pinned entries leaves the cache above the bound, and
+    /// the next publish sweeps again.
+    /// This blocks three mistakes: waiting on a reader, which would turn a cache
+    /// miss into a sleep; reclaiming a pinned entry; and sweeping without progress,
+    /// which would leave the next publish to loop.
+    fn reclaim(&mut self, published: ImageOffset) {
+        self.clock.push_back(published);
+        if self.blocks.len() <= CACHED_BLOCK_LIMIT {
+            return;
+        }
+
+        // A sweep walks each key at most once, so pinned entries cannot keep it turning.
+        let walk = self.clock.len();
+        for _ in 0..walk {
+            let Some(candidate) = self.clock.pop_front() else {
+                break;
+            };
+            let evict = match self.blocks.get_mut(&candidate) {
+                // The cache's own `Arc` plus a reader's is the only second holder.
+                Some(entry) if Arc::strong_count(&entry.block) == 1 => {
+                    if entry.referenced {
+                        entry.referenced = false;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                Some(_) => false,
+                None => continue,
+            };
+            if evict {
+                self.blocks.remove(&candidate);
+                break;
+            }
+            self.clock.push_back(candidate);
+        }
     }
 }

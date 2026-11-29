@@ -105,7 +105,7 @@
 //! | `inode_record` | Reading an inode record out of the metadata stream |
 //! | `meta_index` | The index of a large file's block list, which shortens the walk to one block |
 //! | `metadata` | Metadata refs and reads that cross block boundaries |
-//! | `metadata_cache` | The cache of decompressed metadata blocks |
+//! | `metadata_cache` | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
 //! | `xattr` | Walking one inode's attribute group for a listing or a value |
 //! | `xattr_id` | The xattr id table that names an inode's group of attributes |
 //!
