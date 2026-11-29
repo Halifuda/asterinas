@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: MPL-2.0
+
+/*
+ * squashfs corpus operations. Each op runs against an already mounted image
+ * and records observations; it neither prints nor decides pass or fail.
+ */
+
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/vfs.h>
+#include <unistd.h>
+
+#include "sqfs_common.h"
+
+#define SQFS_MAX_OP_PARTS 5
+#define SQFS_READDIR_BUF 8192
+#define SQFS_SMALL_BUF 64
+#define SQFS_PREAD_MAX (1u << 20)
+
+/* collect_dirents() results. Overflow is not an I/O error. */
+#define SQFS_DIR_OK 0
+#define SQFS_DIR_ERROR (-1)
+#define SQFS_DIR_OVERFLOW (-2)
+
+struct linux_dirent64 {
+	uint64_t d_ino;
+	int64_t d_off;
+	unsigned short d_reclen;
+	unsigned char d_type;
+	char d_name[];
+};
+
+/* ------------------------------------------------------------ observations */
+
+void sqfs_obs_reset(struct sqfs_obs_set *obs)
+{
+	memset(obs, 0, sizeof(*obs));
+}
+
+int sqfs_obs_add(struct sqfs_obs_set *obs, const char *key, const char *fmt,
+		 ...)
+{
+	struct sqfs_obs *item;
+	va_list ap;
+	int written;
+
+	if (obs->count >= SQFS_OBS_MAX) {
+		obs->overflow = 1;
+		return -1;
+	}
+	item = &obs->items[obs->count++];
+	written = snprintf(item->key, sizeof(item->key), "%s", key);
+	if (written < 0 || (size_t)written >= sizeof(item->key)) {
+		obs->overflow = 1;
+		return -1;
+	}
+	va_start(ap, fmt);
+	written = vsnprintf(item->value, sizeof(item->value), fmt, ap);
+	va_end(ap);
+	if (written < 0 || (size_t)written >= sizeof(item->value)) {
+		obs->overflow = 1;
+		return -1;
+	}
+	return 0;
+}
+
+const char *sqfs_obs_get(const struct sqfs_obs_set *obs, const char *key)
+{
+	size_t i;
+
+	for (i = 0; i < obs->count; i++) {
+		if (strcmp(obs->items[i].key, key) == 0)
+			return obs->items[i].value;
+	}
+	return NULL;
+}
+
+static void obs_errno(struct sqfs_obs_set *obs, const char *key, int error)
+{
+	const char *name = sqfs_errno_name(error);
+
+	if (name != NULL)
+		sqfs_obs_add(obs, key, "%s", name);
+	else
+		sqfs_obs_add(obs, key, "%d", error);
+}
+
+/* --------------------------------------------------------------- utilities */
+
+static int join_path(char *out, size_t length, const char *mount,
+		     const char *relative)
+{
+	int written = snprintf(out, length, "%s%s", mount, relative);
+
+	return written < 0 || (size_t)written >= length ? -1 : 0;
+}
+
+static int split_op(char *op, char **parts, size_t max_parts)
+{
+	size_t count = 0;
+	char *cursor = op;
+
+	while (count < max_parts) {
+		parts[count++] = cursor;
+		cursor = strchr(cursor, ':');
+		if (cursor == NULL)
+			break;
+		*cursor++ = '\0';
+	}
+	return (int)count;
+}
+
+static int collect_dirents(int fd, char *buffer, size_t buffer_size,
+			   struct sqfs_ent *ents, size_t max_ents,
+			   size_t *count_out, int *eof_out)
+{
+	size_t count = 0;
+	int eof = 0;
+
+	for (;;) {
+		long nread = syscall(SYS_getdents64, fd, buffer, buffer_size);
+		long position = 0;
+
+		if (nread < 0)
+			return SQFS_DIR_ERROR;
+		if (nread == 0) {
+			eof = 1;
+			break;
+		}
+		while (position < nread) {
+			struct linux_dirent64 *dirent =
+				(struct linux_dirent64 *)(buffer + position);
+			size_t name_size;
+			int written;
+
+			if (dirent->d_reclen <
+				    offsetof(struct linux_dirent64, d_name) +
+					    1 ||
+			    position + dirent->d_reclen > nread)
+				return SQFS_DIR_ERROR;
+			name_size = dirent->d_reclen -
+				    offsetof(struct linux_dirent64, d_name);
+			if (memchr(dirent->d_name, '\0', name_size) == NULL)
+				return SQFS_DIR_ERROR;
+			if (count >= max_ents)
+				return SQFS_DIR_OVERFLOW;
+			written = snprintf(ents[count].name,
+					   sizeof(ents[count].name), "%s",
+					   dirent->d_name);
+			if (written < 0 ||
+			    (size_t)written >= sizeof(ents[count].name))
+				return SQFS_DIR_ERROR;
+			ents[count].type = dirent->d_type;
+			ents[count].ino = (unsigned long long)dirent->d_ino;
+			ents[count].d_off = (long long)dirent->d_off;
+			count++;
+			position += dirent->d_reclen;
+		}
+	}
+	*count_out = count;
+	*eof_out = eof;
+	return SQFS_DIR_OK;
+}
+
+static int add_ent_name(struct sqfs_obs_set *obs, size_t index)
+{
+	char key[SQFS_OBS_KEY_LEN];
+	int written = snprintf(key, sizeof(key), "ent%zu.name", index);
+
+	if (written < 0 || (size_t)written >= sizeof(key)) {
+		obs->overflow = 1;
+		return -1;
+	}
+	return sqfs_obs_add(obs, key, "%s", obs->ents[index].name);
+}
+
+static int add_ent_type(struct sqfs_obs_set *obs, size_t index)
+{
+	char key[SQFS_OBS_KEY_LEN];
+	int written = snprintf(key, sizeof(key), "ent%zu.type", index);
+
+	if (written < 0 || (size_t)written >= sizeof(key)) {
+		obs->overflow = 1;
+		return -1;
+	}
+	return sqfs_obs_add(obs, key, "%u",
+			    (unsigned int)obs->ents[index].type);
+}
+
+static int add_ent_ino(struct sqfs_obs_set *obs, size_t index)
+{
+	char key[SQFS_OBS_KEY_LEN];
+	int written = snprintf(key, sizeof(key), "ent%zu.ino", index);
+
+	if (written < 0 || (size_t)written >= sizeof(key)) {
+		obs->overflow = 1;
+		return -1;
+	}
+	return sqfs_obs_add(obs, key, "%llu", obs->ents[index].ino);
+}
+
+/* Returns 1 when the first two entries are "." and "..", 0 otherwise. */
+static int has_dot_entries(int fd, char *buffer, size_t size)
+{
+	struct linux_dirent64 *first;
+	struct linux_dirent64 *second;
+	size_t name_size;
+	long nread;
+
+	nread = syscall(SYS_getdents64, fd, buffer, size);
+	if (nread <= 0)
+		return 0;
+	first = (struct linux_dirent64 *)buffer;
+	if (first->d_reclen < offsetof(struct linux_dirent64, d_name) + 1 ||
+	    (long)first->d_reclen > nread)
+		return 0;
+	name_size = first->d_reclen - offsetof(struct linux_dirent64, d_name);
+	if (memchr(first->d_name, '\0', name_size) == NULL)
+		return 0;
+	if (strcmp(first->d_name, ".") != 0)
+		return 0;
+	if ((long)first->d_reclen >= nread)
+		return 0;
+	second = (struct linux_dirent64 *)(buffer + first->d_reclen);
+	if (second->d_reclen < offsetof(struct linux_dirent64, d_name) + 1 ||
+	    (long)first->d_reclen + (long)second->d_reclen > nread)
+		return 0;
+	name_size = second->d_reclen - offsetof(struct linux_dirent64, d_name);
+	if (memchr(second->d_name, '\0', name_size) == NULL)
+		return 0;
+	return strcmp(second->d_name, "..") == 0;
+}
+
+/* -------------------------------------------------------------------- ops */
+
+static int op_mount_smoke(const char *mount, struct sqfs_obs_set *obs)
+{
+	char buffer[SQFS_READDIR_BUF];
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+	struct statfs fs_status;
+	int fd;
+	int ok;
+
+	ok = stat(mount, &status) == 0 && S_ISDIR(status.st_mode);
+	sqfs_obs_add(obs, "mount_smoke.stat_root", "%d", ok);
+	ok = statfs(mount, &fs_status) == 0;
+	sqfs_obs_add(obs, "mount_smoke.statfs_root", "%d", ok);
+
+	ok = 0;
+	fd = open(mount, O_RDONLY | O_DIRECTORY);
+	if (fd >= 0) {
+		ok = has_dot_entries(fd, buffer, sizeof(buffer));
+		close(fd);
+	}
+	sqfs_obs_add(obs, "mount_smoke.readdir_root", "%d", ok);
+
+	ok = 0;
+	if (join_path(path, sizeof(path), mount, "/f_root.txt") == 0) {
+		fd = open(path, O_RDONLY);
+		if (fd >= 0) {
+			char data[32];
+			ssize_t first = read(fd, data, sizeof(data));
+
+			if (first > 0) {
+				ssize_t second = read(fd, data, sizeof(data));
+
+				if (second == 0)
+					ok = 1;
+			}
+			close(fd);
+		}
+	}
+	sqfs_obs_add(obs, "mount_smoke.read_root_file", "%d", ok);
+	sqfs_obs_add(obs, "mount_smoke.errno", "0");
+	return 0;
+}
+
+static int op_erofs(const char *mount, struct sqfs_obs_set *obs)
+{
+	char existing[SQFS_MAX_PATH];
+	char created[SQFS_MAX_PATH];
+	char directory[SQFS_MAX_PATH];
+	char renamed[SQFS_MAX_PATH];
+	int fd;
+	int rc;
+
+	if (join_path(existing, sizeof(existing), mount, "/f_root.txt") != 0 ||
+	    join_path(created, sizeof(created), mount, "/f_new.txt") != 0 ||
+	    join_path(directory, sizeof(directory), mount, "/d_new") != 0 ||
+	    join_path(renamed, sizeof(renamed), mount, "/f_renamed.txt") != 0)
+		return 1;
+
+	errno = 0;
+	fd = open(existing, O_WRONLY);
+	obs_errno(obs, "erofs.open_for_write", fd < 0 ? errno : 0);
+	if (fd >= 0)
+		close(fd);
+
+	errno = 0;
+	fd = open(created, O_CREAT | O_WRONLY, 0644);
+	obs_errno(obs, "erofs.create", fd < 0 ? errno : 0);
+	if (fd >= 0)
+		close(fd);
+
+	errno = 0;
+	rc = mkdir(directory, 0755);
+	obs_errno(obs, "erofs.mkdir", rc < 0 ? errno : 0);
+
+	errno = 0;
+	rc = unlink(existing);
+	obs_errno(obs, "erofs.unlink", rc < 0 ? errno : 0);
+
+	errno = 0;
+	rc = rename(existing, renamed);
+	obs_errno(obs, "erofs.rename", rc < 0 ? errno : 0);
+
+	errno = 0;
+	rc = truncate(existing, 0);
+	obs_errno(obs, "erofs.truncate", rc < 0 ? errno : 0);
+	return 0;
+}
+
+static int op_stat(const char *mount, const char *relative,
+		   struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	errno = 0;
+	if (stat(path, &status) != 0) {
+		obs_errno(obs, "stat.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "stat.errno", "0");
+	sqfs_obs_add(obs, "stat.mode", "%u", (unsigned int)status.st_mode);
+	sqfs_obs_add(obs, "stat.size", "%lld", (long long)status.st_size);
+	sqfs_obs_add(obs, "stat.nlink", "%llu",
+		     (unsigned long long)status.st_nlink);
+	sqfs_obs_add(obs, "stat.blocks", "%lld", (long long)status.st_blocks);
+	sqfs_obs_add(obs, "stat.uid", "%u", (unsigned int)status.st_uid);
+	sqfs_obs_add(obs, "stat.gid", "%u", (unsigned int)status.st_gid);
+	sqfs_obs_add(obs, "stat.atime", "%lld",
+		     (long long)status.st_atim.tv_sec);
+	sqfs_obs_add(obs, "stat.mtime", "%lld",
+		     (long long)status.st_mtim.tv_sec);
+	sqfs_obs_add(obs, "stat.ctime", "%lld",
+		     (long long)status.st_ctim.tv_sec);
+	sqfs_obs_add(obs, "stat.atime_nsec", "%ld",
+		     (long)status.st_atim.tv_nsec);
+	sqfs_obs_add(obs, "stat.mtime_nsec", "%ld",
+		     (long)status.st_mtim.tv_nsec);
+	sqfs_obs_add(obs, "stat.ctime_nsec", "%ld",
+		     (long)status.st_ctim.tv_nsec);
+	return 0;
+}
+
+static int op_statfs(const char *mount, const char *relative,
+		     struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct statfs status;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	errno = 0;
+	if (statfs(path, &status) != 0) {
+		obs_errno(obs, "statfs.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "statfs.errno", "0");
+	sqfs_obs_add(obs, "statfs.f_type", "%ld", (long)status.f_type);
+	sqfs_obs_add(obs, "statfs.f_bsize", "%ld", (long)status.f_bsize);
+	sqfs_obs_add(obs, "statfs.f_blocks", "%llu",
+		     (unsigned long long)status.f_blocks);
+	sqfs_obs_add(obs, "statfs.f_bfree", "%llu",
+		     (unsigned long long)status.f_bfree);
+	sqfs_obs_add(obs, "statfs.f_bavail", "%llu",
+		     (unsigned long long)status.f_bavail);
+	sqfs_obs_add(obs, "statfs.f_files", "%llu",
+		     (unsigned long long)status.f_files);
+	sqfs_obs_add(obs, "statfs.f_ffree", "%llu",
+		     (unsigned long long)status.f_ffree);
+	sqfs_obs_add(obs, "statfs.f_namelen", "%ld", (long)status.f_namelen);
+	return 0;
+}
+
+static void set_dir_path(struct sqfs_obs_set *obs, const char *path)
+{
+	int written =
+		snprintf(obs->dir_path, sizeof(obs->dir_path), "%s", path);
+
+	if (written < 0 || (size_t)written >= sizeof(obs->dir_path))
+		obs->overflow = 1;
+}
+
+static int op_readdir(const char *mount, const char *relative,
+		      struct sqfs_obs_set *obs)
+{
+	char buffer[SQFS_READDIR_BUF];
+	char path[SQFS_MAX_PATH];
+	size_t count = 0;
+	size_t i;
+	int eof = 0;
+	int fd;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	rc = collect_dirents(fd, buffer, sizeof(buffer), obs->ents,
+			     SQFS_MAX_ENTS, &count, &eof);
+	close(fd);
+	if (rc != SQFS_DIR_OK) {
+		obs_errno(obs, "readdir.errno",
+			  rc == SQFS_DIR_OVERFLOW ? EOVERFLOW :
+						    (errno != 0 ? errno : EIO));
+		return 0;
+	}
+	obs->ent_count = count;
+	set_dir_path(obs, path);
+	sqfs_obs_add(obs, "readdir.errno", "0");
+	sqfs_obs_add(obs, "entries", "%zu", count);
+	for (i = 0; i < count; i++) {
+		add_ent_name(obs, i);
+		add_ent_type(obs, i);
+		add_ent_ino(obs, i);
+	}
+	return 0;
+}
+
+static int op_readdir_dot(const char *mount, const char *relative,
+			  struct sqfs_obs_set *obs)
+{
+	char buffer[SQFS_READDIR_BUF];
+	char path[SQFS_MAX_PATH];
+	size_t count = 0;
+	int eof = 0;
+	int fd;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir_dot.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	rc = collect_dirents(fd, buffer, sizeof(buffer), obs->ents,
+			     SQFS_MAX_ENTS, &count, &eof);
+	close(fd);
+	if (rc != SQFS_DIR_OK) {
+		obs_errno(obs, "readdir_dot.errno",
+			  rc == SQFS_DIR_OVERFLOW ? EOVERFLOW :
+						    (errno != 0 ? errno : EIO));
+		return 0;
+	}
+	obs->ent_count = count;
+	set_dir_path(obs, path);
+	sqfs_obs_add(obs, "readdir_dot.errno", "0");
+	sqfs_obs_add(obs, "entries", "%zu", count);
+	if (count > 0) {
+		add_ent_name(obs, 0);
+		add_ent_type(obs, 0);
+		add_ent_ino(obs, 0);
+	}
+	if (count > 1) {
+		add_ent_name(obs, 1);
+		add_ent_type(obs, 1);
+		add_ent_ino(obs, 1);
+	}
+	return 0;
+}
+
+static int op_readdir_ino(const char *mount, const char *relative,
+			  struct sqfs_obs_set *obs)
+{
+	char buffer[SQFS_READDIR_BUF];
+	char path[SQFS_MAX_PATH];
+	size_t count = 0;
+	size_t stored = 0;
+	size_t i;
+	int eof = 0;
+	int fd;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir_ino.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	rc = collect_dirents(fd, buffer, sizeof(buffer), obs->ents,
+			     SQFS_MAX_ENTS, &count, &eof);
+	close(fd);
+	if (rc != SQFS_DIR_OK) {
+		obs_errno(obs, "readdir_ino.errno",
+			  rc == SQFS_DIR_OVERFLOW ? EOVERFLOW :
+						    (errno != 0 ? errno : EIO));
+		return 0;
+	}
+	for (i = 0; i < count; i++) {
+		if (strcmp(obs->ents[i].name, ".") == 0 ||
+		    strcmp(obs->ents[i].name, "..") == 0)
+			continue;
+		obs->ents[stored++] = obs->ents[i];
+	}
+	obs->ent_count = stored;
+	set_dir_path(obs, path);
+	sqfs_obs_add(obs, "readdir_ino.errno", "0");
+	sqfs_obs_add(obs, "readdir_ino.entries", "%zu", stored);
+	for (i = 0; i < stored; i++) {
+		add_ent_name(obs, i);
+		add_ent_ino(obs, i);
+	}
+	return 0;
+}
+
+static int op_readdir_small(const char *mount, const char *relative,
+			    struct sqfs_obs_set *obs)
+{
+	struct sqfs_ent *large;
+	char small_buffer[SQFS_SMALL_BUF];
+	char large_buffer[SQFS_READDIR_BUF];
+	char path[SQFS_MAX_PATH];
+	size_t small_count = 0;
+	size_t large_count = 0;
+	size_t i;
+	int small_eof = 0;
+	int large_eof = 0;
+	int same = 1;
+	int fd;
+	int rc;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir_small.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	rc = collect_dirents(fd, small_buffer, sizeof(small_buffer), obs->ents,
+			     SQFS_MAX_ENTS, &small_count, &small_eof);
+	close(fd);
+	if (rc != SQFS_DIR_OK) {
+		obs_errno(obs, "readdir_small.errno",
+			  rc == SQFS_DIR_OVERFLOW ? EOVERFLOW :
+						    (errno != 0 ? errno : EIO));
+		return 0;
+	}
+
+	large = calloc(SQFS_MAX_ENTS, sizeof(*large));
+	if (large == NULL)
+		return SQFS_OPS_FAILED;
+	fd = open(path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		obs_errno(obs, "readdir_small.errno", errno);
+		free(large);
+		return 0;
+	}
+	errno = 0;
+	rc = collect_dirents(fd, large_buffer, sizeof(large_buffer), large,
+			     SQFS_MAX_ENTS, &large_count, &large_eof);
+	close(fd);
+	if (rc != SQFS_DIR_OK) {
+		obs_errno(obs, "readdir_small.errno",
+			  rc == SQFS_DIR_OVERFLOW ? EOVERFLOW :
+						    (errno != 0 ? errno : EIO));
+		free(large);
+		return 0;
+	}
+
+	if (small_count != large_count) {
+		same = 0;
+	} else {
+		for (i = 0; i < small_count; i++) {
+			if (strcmp(obs->ents[i].name, large[i].name) != 0 ||
+			    obs->ents[i].type != large[i].type ||
+			    obs->ents[i].ino != large[i].ino) {
+				same = 0;
+				break;
+			}
+		}
+	}
+	obs->ent_count = small_count;
+	set_dir_path(obs, path);
+	sqfs_obs_add(obs, "readdir_small.errno", "0");
+	sqfs_obs_add(obs, "entries", "%zu", small_count);
+	sqfs_obs_add(obs, "sequence_eq", "%d", same);
+	sqfs_obs_add(obs, "eof", "%d", small_eof);
+	sqfs_obs_add(obs, "d_off", "%lld",
+		     small_count > 0 ? obs->ents[small_count - 1].d_off : 0);
+	free(large);
+	return 0;
+}
+
+static int op_lookup(const char *mount, const char *relative,
+		     struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	struct stat status;
+	int stat_ok;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	errno = 0;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "lookup.errno", errno);
+		sqfs_obs_add(obs, "lookup.is_reg", "0");
+		sqfs_obs_add(obs, "lookup.stat", "0");
+		return 0;
+	}
+	errno = 0;
+	stat_ok = fstat(fd, &status) == 0;
+	close(fd);
+	sqfs_obs_add(obs, "lookup.errno", "0");
+	sqfs_obs_add(obs, "lookup.is_reg", "%d",
+		     stat_ok && S_ISREG(status.st_mode));
+	stat_ok = stat(path, &status) == 0;
+	sqfs_obs_add(obs, "lookup.stat", "%d", stat_ok);
+	return 0;
+}
+
+static int op_lookup_errno(const char *mount, const char *relative,
+			   struct sqfs_obs_set *obs)
+{
+	char path[SQFS_MAX_PATH];
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	errno = 0;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "lookup_errno.errno", errno);
+		return 0;
+	}
+	close(fd);
+	sqfs_obs_add(obs, "lookup_errno.errno", "0");
+	return 0;
+}
+
+static int op_name_too_long(const char *mount, struct sqfs_obs_set *obs)
+{
+	char name[258];
+	char path[SQFS_MAX_PATH];
+	int written;
+	int fd;
+
+	memset(name, 'n', 257);
+	name[257] = '\0';
+	written = snprintf(path, sizeof(path), "%s/%s", mount, name);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 1;
+	errno = 0;
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "name_too_long.errno", errno);
+		return 0;
+	}
+	close(fd);
+	sqfs_obs_add(obs, "name_too_long.errno", "0");
+	return 0;
+}
+
+static int op_pread(const char *mount, const char *relative,
+		    const char *offset_text, const char *count_text,
+		    struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	char *buffer;
+	off_t offset;
+	size_t count;
+	ssize_t got;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	offset = (off_t)strtoll(offset_text, NULL, 0);
+	count = (size_t)strtoull(count_text, NULL, 0);
+	if (count > SQFS_PREAD_MAX)
+		return 1;
+	buffer = malloc(count > 0 ? count : 1);
+	if (buffer == NULL) {
+		errno = ENOMEM;
+		return 1;
+	}
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "pread.errno", errno);
+		free(buffer);
+		return 0;
+	}
+	errno = 0;
+	got = pread(fd, buffer, count, offset);
+	close(fd);
+	if (got < 0) {
+		obs_errno(obs, "pread.errno", errno);
+		free(buffer);
+		return 0;
+	}
+	sqfs_obs_add(obs, "pread.errno", "0");
+	sqfs_obs_add(obs, "pread.size", "%zd", got);
+	sqfs_sha256_hex(buffer, (size_t)got, hash);
+	sqfs_obs_add(obs, "pread.sha256", "%s", hash);
+	free(buffer);
+	return 0;
+}
+
+static int op_read_empty(const char *mount, const char *relative,
+			 struct sqfs_obs_set *obs)
+{
+	char hash[SQFS_SHA256_HEX_LEN];
+	char path[SQFS_MAX_PATH];
+	char byte;
+	struct stat status;
+	ssize_t got;
+	int fd;
+
+	if (join_path(path, sizeof(path), mount, relative) != 0)
+		return 1;
+	errno = 0;
+	if (stat(path, &status) != 0) {
+		obs_errno(obs, "read_empty.errno", errno);
+		return 0;
+	}
+	fd = open(path, O_RDONLY);
+	if (fd < 0) {
+		obs_errno(obs, "read_empty.errno", errno);
+		return 0;
+	}
+	errno = 0;
+	got = pread(fd, &byte, 1, 0);
+	close(fd);
+	if (got < 0) {
+		obs_errno(obs, "read_empty.errno", errno);
+		return 0;
+	}
+	sqfs_obs_add(obs, "read_empty.errno", "0");
+	sqfs_obs_add(obs, "read_empty.size", "%zd", got);
+	sqfs_sha256_hex(&byte, (size_t)got, hash);
+	sqfs_obs_add(obs, "read_empty.sha256", "%s", hash);
+	sqfs_obs_add(obs, "read_empty.st_size", "%lld",
+		     (long long)status.st_size);
+	sqfs_obs_add(obs, "read_empty.st_blocks", "%lld",
+		     (long long)status.st_blocks);
+	return 0;
+}
+
+/* --------------------------------------------------------------- dispatch */
+
+int sqfs_ops_run(const char *mount, const char *op, struct sqfs_obs_set *obs)
+{
+	char buffer[SQFS_OP_LEN];
+	char *parts[SQFS_MAX_OP_PARTS];
+	int nparts;
+	int written;
+
+	written = snprintf(buffer, sizeof(buffer), "%s", op);
+	if (written < 0 || (size_t)written >= sizeof(buffer))
+		return SQFS_OPS_FAILED;
+	nparts = split_op(buffer, parts, SQFS_MAX_OP_PARTS);
+	if (nparts <= 0)
+		return SQFS_OPS_UNKNOWN;
+
+	if (strcmp(parts[0], "mount_smoke") == 0)
+		return nparts == 1 ? op_mount_smoke(mount, obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "erofs") == 0)
+		return nparts == 1 ? op_erofs(mount, obs) : SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "stat") == 0)
+		return nparts == 2 ? op_stat(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "statfs") == 0)
+		return nparts == 2 ? op_statfs(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readdir") == 0)
+		return nparts == 2 ? op_readdir(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readdir_dot") == 0)
+		return nparts == 2 ? op_readdir_dot(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readdir_ino") == 0)
+		return nparts == 2 ? op_readdir_ino(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "readdir_small") == 0)
+		return nparts == 2 ? op_readdir_small(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "lookup") == 0)
+		return nparts == 2 ? op_lookup(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "lookup_errno") == 0)
+		return nparts == 3 ? op_lookup_errno(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "name_too_long") == 0)
+		return nparts == 1 ? op_name_too_long(mount, obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "pread") == 0)
+		return nparts == 4 ? op_pread(mount, parts[1], parts[2],
+					      parts[3], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	if (strcmp(parts[0], "read_empty") == 0)
+		return nparts == 2 ? op_read_empty(mount, parts[1], obs) :
+				     SQFS_OPS_BAD_ARITY;
+	return SQFS_OPS_UNKNOWN;
+}

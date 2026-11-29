@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MPL-2.0
+# Columns: case_id, rows, image, op, expected_errno, expected_result, anchor, basis
+cz01-001	Z-01	base_gzip_nofrag.sqfs	mount_smoke	0	mount succeeds and the root stat, readdir, statfs and file read all work	super.c:446-461	contract
+cz01-002	Z-19	base_gzip_nofrag.sqfs	erofs	EROFS	all six write operations fail with EROFS	super.c:319	contract
+cz01-005	Z-22	base_gzip_nofrag.sqfs	stat:/	0	root stat reports mode 040755, size 120, nlink 3 and no blocks	inode.c:256-264	measurement
+cz01-006	Z-23	base_gzip_nofrag.sqfs	stat:/f_small.txt	0	f_small.txt reports uid 1234 and gid 5678 from the id table	inode.c:55-64	measurement
+cz01-007	Z-24	base_gzip_nofrag.sqfs	stat:/f_root.txt	0	f_root.txt reports atime, mtime and ctime 1700000000 with zero nanoseconds	inode.c:65-67	measurement
+cz01-008	Z-25	base_gzip_nofrag.sqfs	stat:/f_oneblock.bin	0	f_oneblock.bin is a regular file of size 100000 with 196 blocks and nlink 1	inode.c:147,170-173	measurement
+cz01-009	Z-30	base_gzip_nofrag.sqfs	readdir_dot:/	0	root readdir starts with . and .. of type DT_DIR and the dot inode is the root inode	dir.c:124-143	measurement
+cz01-010	Z-30	base_gzip_nofrag.sqfs	readdir_dot:/sub	0	sub readdir starts with . and .. and both inodes match stat	dir.c:124-143	measurement
+cz01-011	Z-31	base_gzip_nofrag.sqfs	readdir:/	0	root readdir returns all eight entries in disk order with their types	dir.c:167-205	measurement
+cz01-012	Z-32	base_gzip_nofrag.sqfs	readdir_ino:/	0	every stored root entry has d_ino equal to its stat inode	dir.c:193-194	measurement
+cz01-013	Z-33	base_gzip_nofrag.sqfs	readdir_small:/	0	small-buffer getdents returns the same sequence as one full read and then EOF	dir.c:189-205	measurement
+cz01-014	Z-34	base_gzip_nofrag.sqfs	readdir:/	0	root entry names, types and inodes match the reference listing	dir.c:98-207	measurement
+cz01-015	Z-35	base_gzip_nofrag.sqfs	lookup:/f_4k.bin	0	lookup of f_4k.bin opens it and stat confirms a regular file	namei.c:190-207	contract
+cz01-016	Z-36	base_gzip_nofrag.sqfs	lookup_errno:/absent.txt:ENOENT	ENOENT	lookup of a missing name fails with ENOENT	namei.c:212-214	contract
+cz01-017	Z-37	base_gzip_nofrag.sqfs	name_too_long	ENAMETOOLONG	a 257-byte name fails with ENAMETOOLONG before any directory read	namei.c:142-145	contract
+cz01-018	Z-41	base_gzip_nofrag.sqfs	pread:/f_oneblock.bin:0:100000	0	a full read returns 100000 bytes whose sha256 matches the source	file.c:462-503	measurement
+cz01-019	Z-42	base_gzip_nofrag.sqfs	pread:/f_oneblock.bin:99990:100000	0	a read starting at 99990 returns the last 10 source bytes	file.c:466-470	measurement
+cz01-020	Z-43	base_gzip_nofrag.sqfs	pread:/f_oneblock.bin:100000:64	0	a read at end of file returns zero bytes	file.c:476-478	measurement
+cz01-021	Z-44	base_gzip_nofrag.sqfs	read_empty:/f_empty.bin	0	the empty file reports zero size and zero blocks and reads zero bytes	inode.c:173	measurement
+cz01-022	Z-46	base_gzip_nofrag.sqfs	statfs:/	0	statfs reports the squashfs type, 128 KiB blocks, 8 inodes and name limit 256	super.c:571-588	measurement
+cf01-106	F-05	base_gzip_nofrag.sqfs	mount_smoke	0	a fragment-free image mounts and its root stat, readdir and read succeed	super.c:411-413	cross-image
