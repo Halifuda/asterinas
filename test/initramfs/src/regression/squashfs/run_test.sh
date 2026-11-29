@@ -31,11 +31,17 @@ if [ -f matrix_cases_four.tsv ]; then
 	./matrix_batch_four || status=1
 fi
 
+# Slice-six (concurrency) behaves the same way: SKIP when its images are
+# absent.  C-06 is ktest-only and does not appear in this table.
+if [ -f matrix_cases_six.tsv ]; then
+	./matrix_batch_six || status=1
+fi
+
 if [ -f matrix_cases.tsv ]; then
 	./matrix_batch || status=1
 elif [ -f matrix_cases_frag.tsv ] || [ -f matrix_cases_two.tsv ] || \
 	[ -f matrix_cases_twofive.tsv ] || [ -f matrix_cases_three.tsv ] || \
-	[ -f matrix_cases_four.tsv ]; then
+	[ -f matrix_cases_four.tsv ] || [ -f matrix_cases_six.tsv ]; then
 	# A later slice's boot only carries its own table.
 	:
 else
