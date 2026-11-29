@@ -657,7 +657,10 @@ fn classify_path(
 #[cfg(ktest)]
 mod tests {
     use alloc::{sync::Arc, vec::Vec};
-    use core::fmt;
+    use core::{
+        fmt,
+        sync::atomic::{AtomicBool, Ordering},
+    };
 
     use aster_block::{
         BlockDevice, BlockDeviceMeta, SECTOR_SIZE,
@@ -667,16 +670,19 @@ mod tests {
     use ostd::{
         mm::{FrameAllocOptions, HasSize, PAGE_SIZE, Segment, VmIo, io::util::HasVmReaderWriter},
         prelude::ktest,
+        sync::WaitQueue,
     };
 
     use super::{
         super::{
             super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
             block_list::{BlockListCursor, DataBlockDescriptor},
+            data_cache::{BlockKey, DataCache},
             decompress::GZIP_COMPRESSION_ID,
         },
         *,
     };
+    use crate::thread::kernel_thread::ThreadOptions;
 
     /// Hold a block device that serves one zeroed in-memory segment.
     ///
@@ -1058,6 +1064,67 @@ mod tests {
             exhausted_entries.as_slice(),
             &sequential[slotted_target * entry_size..],
             "exhausted: the returned block list entries differ from an in-order walk"
+        );
+    }
+
+    /// Fetch one corrupt block with eight concurrent callers through the data cache.
+    ///
+    /// The last metadata block's payload is not a zlib stream, so every fill fails
+    /// with `EIO`. Each caller must return: a failing fill removes the entry and
+    /// wakes its waiters, and a woken caller re-reads the entry so it follows the
+    /// queue of whichever fill now owns the key.
+    #[ktest]
+    fn data_cache_failure_wakes_all() {
+        const THREADS: usize = 8;
+        const BLOCK_SIZE: usize = 4096;
+        const STORED_LEN: usize = 4;
+
+        let MetaIndexImage {
+            image,
+            data_block_start,
+            ..
+        } = meta_index_image();
+        // The block that ends just before the data area is a metadata block, whose
+        // first payload bytes are block list entries rather than a zlib stream.
+        let bad_block_position = data_block_start - METADATA_BLOCK_SIZE as ImageOffset;
+        let image = Arc::new(image);
+        let cache = Arc::new(DataCache::new(BLOCK_SIZE));
+        let decompressor = Arc::new(Decompressor::new(GZIP_COMPRESSION_ID));
+        let key = BlockKey::new(bad_block_position, BLOCK_SIZE);
+        let gate = Arc::new(WaitQueue::new());
+        let open = Arc::new(AtomicBool::new(false));
+        let results = Arc::new(Mutex::new(Vec::new()));
+
+        let threads: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let image = Arc::clone(&image);
+                let cache = Arc::clone(&cache);
+                let decompressor = Arc::clone(&decompressor);
+                let gate = Arc::clone(&gate);
+                let open = Arc::clone(&open);
+                let results = Arc::clone(&results);
+                ThreadOptions::new(move || {
+                    gate.wait_until(|| open.load(Ordering::Acquire).then_some(()));
+                    let result = cache.fetch(&image, &decompressor, key, STORED_LEN, false);
+                    results.lock().push(result.err().map(|error| error.error()));
+                })
+                .spawn()
+            })
+            .collect();
+
+        open.store(true, Ordering::Release);
+        gate.wake_all();
+        for thread in threads {
+            thread.join();
+        }
+
+        let results = results.lock();
+        assert_eq!(results.len(), THREADS, "every concurrent fetch must return");
+        assert!(
+            results
+                .iter()
+                .all(|result| matches!(result, Some(Errno::EIO))),
+            "every concurrent fetch of the corrupt block must fail with EIO"
         );
     }
 }
