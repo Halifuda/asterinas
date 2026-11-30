@@ -3,14 +3,12 @@
 """Verify built images against images.sha256, optionally rebuilding them.
 
 Usage:
-  python3 -I -B check_images.py OUT [--repro --mksquashfs PATH
-                                     [--select ci|all]]
+  python3 -I -B check_images.py OUT [--repro --mksquashfs PATH]
 
-Missing, extra, wrong-size and wrong-hash images all fail. --select all checks
-every manifest entry (the default); --select ci checks the images named by
-ci-images.txt. With --repro a second build is made in a temporary directory
-and must match the same selection, which proves that the pinned tool
-reproduces the corpus.
+Missing, extra, wrong-size and wrong-hash images all fail. images.sha256 names
+the full corpus. With --repro a second build is made in a temporary directory
+and must match the manifest, which proves that the pinned tool reproduces the
+corpus.
 """
 
 import argparse
@@ -82,18 +80,6 @@ def read_manifest(path):
     return entries
 
 
-def selected_entries(entries, select):
-    """Returns the manifest entries selected by the ci or all mode."""
-    if select == "all":
-        return entries
-    wanted = set(read_lines(os.path.join(HERE, "ci-images.txt")))
-    by_name = {name: (name, digest, size) for name, digest, size in entries}
-    missing = sorted(wanted - set(by_name))
-    if missing:
-        raise SystemExit("manifest lacks CI images: %r" % missing)
-    return [by_name[name] for name in sorted(wanted)]
-
-
 def verify(directory, entries):
     """Returns a list of problems found in directory."""
     problems = []
@@ -125,11 +111,10 @@ def main():
     parser.add_argument("out")
     parser.add_argument("--repro", action="store_true")
     parser.add_argument("--mksquashfs")
-    parser.add_argument("--select", choices=("ci", "all"), default="all")
     args = parser.parse_args()
 
     out = os.path.abspath(args.out)
-    entries = selected_entries(read_manifest(MANIFEST), args.select)
+    entries = read_manifest(MANIFEST)
     problems = verify(out, entries)
     if problems:
         for problem in problems:
@@ -147,7 +132,7 @@ def main():
             command = [sys.executable, "-I", "-B",
                        os.path.join(HERE, "gen_images.py"),
                        "--mksquashfs", os.path.abspath(args.mksquashfs),
-                       "--out", rebuilt, "--select", args.select]
+                       "--out", rebuilt]
             result = subprocess.run(command, check=False)
             if result.returncode != 0:
                 print("FAIL: the second build failed")
@@ -160,8 +145,8 @@ def main():
         finally:
             shutil.rmtree(temp, ignore_errors=True)
 
-    print("OK: %d image(s) verified against %s (select=%s)" %
-          (len(entries), MANIFEST, args.select))
+    print("OK: %d image(s) verified against %s" %
+          (len(entries), MANIFEST))
     return 0
 
 

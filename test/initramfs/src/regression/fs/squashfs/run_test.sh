@@ -2,10 +2,10 @@
 
 # SPDX-License-Identifier: MPL-2.0
 
-# Group orchestrator. Each group binary writes PASS/FAIL/UNRUN lines and one
-# SQUASHFS RESULT group=... line to stdout; this script totals them and prints
-# the single total line. SKIP is printed only here, and only when no image was
-# attached and no group binary failed on its own.
+# Runs the two squashfs binaries. common/test.h prints one summary line per
+# test function to stderr; this script adds them up and prints the single
+# machine-readable RESULT line. SKIP is printed only when neither binary ran
+# any assertion, which is the no-image-attached case.
 
 set -u
 
@@ -14,47 +14,40 @@ cd "$(dirname "$0")" || exit 1
 status=0
 pass=0
 fail=0
-unrun=0
-rows=0
 
-for group in mount_metadata fragment extended_inode sparse xattr malformed concurrency
+for binary in sqfs_read sqfs_malformed
 do
-	binary="./${group}_test"
-	table="cases_${group}.tsv"
-
-	if [ ! -x "$binary" ] && [ ! -f "$table" ]; then
-		continue
-	fi
-	if [ ! -x "$binary" ] || [ ! -f "$table" ]; then
-		echo "squashfs: incomplete group directory: $group" >&2
+	if [ ! -x "./${binary}" ]; then
+		echo "squashfs: missing binary ${binary}" >&2
 		status=1
 		continue
 	fi
-	log="/tmp/sqfs-${group}.log"
-	./"${group}_test" >"$log" 2>&1 || status=1
-	# The log is copied after the run so the RESULT line and the total line
-	# stay in order; group output is therefore not live.
+	log="/tmp/sqfs-${binary}.log"
+	./"${binary}" >"$log" 2>&1 || status=1
 	cat "$log"
-	pass=$((pass + $(grep -c '^PASS ' "$log" || true)))
-	fail=$((fail + $(grep -c '^FAIL ' "$log" || true)))
-	unrun=$((unrun + $(grep -c '^UNRUN ' "$log" || true)))
-	rows=$((rows + $(grep -c -v -e '^#' -e '^$' "cases_${group}.tsv" || true)))
+	# One summary line per test function: "... summary: P passed, F failed".
+	passed=$(sed -n 's/.*summary: \([0-9][0-9]*\) tests passed, [0-9][0-9]* tests failed.*/\1/p' "$log")
+	failed=$(sed -n 's/.*summary: [0-9][0-9]* tests passed, \([0-9][0-9]*\) tests failed.*/\1/p' "$log")
+	for count in $passed; do
+		pass=$((pass + count))
+	done
+	for count in $failed; do
+		fail=$((fail + count))
+	done
 done
 
+# The trailing space terminates the fail field for the CI grep, which anchors
+# on "fail=0 " so that a later field cannot make a failure look like a pass.
+printf 'SQUASHFS RESULT pass=%d fail=%d \n' "$pass" "$fail"
+
 if [ "$pass" -eq 0 ] && [ "$fail" -eq 0 ]; then
-	printf 'SQUASHFS RESULT pass=0 fail=0 unrun=%d\n' "$unrun"
 	if [ "$status" -eq 0 ]; then
 		echo 'SKIP no squashfs image attached'
 		exit 0
 	fi
-	echo 'squashfs: a group failed or a group directory is incomplete' >&2
+	echo 'squashfs: a binary aborted before running any assertion' >&2
 	exit 1
 fi
 
-printf 'SQUASHFS RESULT pass=%d fail=%d unrun=%d\n' "$pass" "$fail" "$unrun"
 [ "$fail" -eq 0 ] || status=1
-if [ "$rows" -ne 0 ] && [ $((pass + fail + unrun)) -ne "$rows" ]; then
-	echo "squashfs: counted $((pass + fail + unrun)) cases, tables have $rows" >&2
-	status=1
-fi
 exit "$status"

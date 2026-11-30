@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Build the selected squashfs corpus images with the pinned mksquashfs.
+"""Build the retained squashfs corpus images with the pinned mksquashfs.
 
 Usage:
-  python3 -I -B gen_images.py --mksquashfs PATH --out DIR [--select ci|all]
+  python3 -I -B gen_images.py --mksquashfs PATH --out DIR
 
 The tool must report the version in pinned_version.txt. Every image is built
 from the same deterministic source tree with one processor and frozen
-timestamps; per-image switches come from the recipes_*.py modules. The output
-directory is a build directory, never the repository source tree.
+timestamps; per-image switches come from recipes.py. The output directory is a
+build directory, never the repository source tree. ci.list is rewritten with
+the absolute path of every built image.
 """
 
 import argparse
-import glob
 import hashlib
 import importlib.util
 import os
@@ -62,35 +62,9 @@ def tool_version(path):
     return first, (match.group(1) if match else None)
 
 
-def selected_images(select, recipes):
-    """Returns the image names selected by the ci or all mode."""
-    if select == "all":
-        return list(recipes)
-    names = read_lines(os.path.join(HERE, "ci-images.txt"))
-    unknown = [name for name in names if name not in recipes]
-    if unknown:
-        raise SystemExit("ci-images.txt names unknown recipes: %r" % unknown)
-    return names
-
-
-def load_recipe_modules():
-    """Loads every recipes_*.py module in name order."""
-    modules = []
-    for path in sorted(glob.glob(os.path.join(HERE, "recipes_*.py"))):
-        name = os.path.basename(path)[:-3]
-        modules.append(load_module(name, path))
-    return modules
-
-
-def merge_recipes(modules):
-    """Merges the IMAGES maps of the loaded recipe modules."""
-    recipes = {}
-    for module in modules:
-        for image, spec in module.IMAGES.items():
-            if image in recipes:
-                raise SystemExit("duplicate recipe for %s" % image)
-            recipes[image] = spec
-    return recipes
+def load_recipe_module():
+    """Loads the single recipes.py module."""
+    return load_module("sqfs_recipes", os.path.join(HERE, "recipes.py"))
 
 
 def find_repo_root(start):
@@ -127,7 +101,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mksquashfs", required=True)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--select", choices=("ci", "all"), default="ci")
     args = parser.parse_args()
 
     tool = os.path.abspath(args.mksquashfs)
@@ -141,9 +114,9 @@ def main():
 
     source_tree = load_module("source_tree",
                               os.path.join(HERE, "source_tree.py"))
-    modules = load_recipe_modules()
-    recipes = merge_recipes(modules)
-    names = selected_images(args.select, recipes)
+    module = load_recipe_module()
+    recipes = module.IMAGES
+    names = list(recipes)
 
     out = os.path.abspath(args.out)
     reject_source_path(out)
@@ -157,10 +130,9 @@ def main():
     tree = os.path.join(stage, "_tree")
     os.makedirs(tree)
     src, pseudo = source_tree.write(tree)
-    for module in modules:
-        prepare = getattr(module, "prepare", None)
-        if prepare is not None:
-            prepare(tree)
+    prepare = getattr(module, "prepare", None)
+    if prepare is not None:
+        prepare(tree)
 
     for name in names:
         spec = recipes[name]
@@ -188,27 +160,28 @@ def main():
             shutil.rmtree(stage, ignore_errors=True)
             raise SystemExit("mksquashfs failed for %s, see %s" %
                              (name, log_path))
-        print("built %s %s %d" % (name, sha256_file(target),
-                                  os.path.getsize(target)))
 
-    for module in modules:
-        post_build = getattr(module, "post_build", None)
-        if post_build is not None:
-            post_build(stage, names)
+    post_build = getattr(module, "post_build", None)
+    if post_build is not None:
+        post_build(stage, names)
+    # Report hashes only after post_build, so patched and derived images
+    # print their final value instead of the pre-patch intermediate one.
     for name in names:
         spec = recipes[name]
+        target = os.path.join(stage, name)
+        kind = "built"
         if isinstance(spec, dict) and spec.get("derived"):
-            target = os.path.join(stage, name)
-            print("derived %s %s %d" % (name, sha256_file(target),
-                                        os.path.getsize(target)))
+            kind = "derived"
+        print("%s %s %s %d" % (kind, name, sha256_file(target),
+                               os.path.getsize(target)))
 
     with open(os.path.join(stage, "mksquashfs.version"), "w",
               encoding="utf-8", newline="\n") as handle:
         handle.write(first_line + "\n")
 
     check = os.path.join(HERE, "check_images.py")
-    result = subprocess.run([sys.executable, "-I", "-B", check, stage,
-                             "--select", args.select], check=False)
+    result = subprocess.run([sys.executable, "-I", "-B", check, stage],
+                            check=False)
     if result.returncode != 0:
         shutil.rmtree(stage, ignore_errors=True)
         raise SystemExit("check_images.py rejected the build")
@@ -225,6 +198,11 @@ def main():
         os.replace(os.path.join(stage, directory), final)
     os.replace(os.path.join(stage, "mksquashfs.version"),
                os.path.join(out, "mksquashfs.version"))
+
+    with open(os.path.join(out, "ci.list"), "w", encoding="ascii",
+              newline="\n") as handle:
+        for name in names:
+            handle.write(os.path.join(out, name) + "\n")
 
     with open(os.path.join(out, ".stamp"), "w", encoding="ascii",
               newline="\n") as handle:

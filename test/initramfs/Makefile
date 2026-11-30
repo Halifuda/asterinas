@@ -58,7 +58,6 @@ XFSTESTS_DISK_SIZE ?= 12G
 SQUASHFS_IMAGES_DIR := $(BUILD_DIR)/squashfs-images
 SQUASHFS_HOST_TOOLS := $(BUILD_DIR)/squashfs-host-tools
 SQUASHFS_GEN_DIR := $(CUR_DIR)/src/regression/fs/squashfs/gen
-SQUASHFS_IMAGE_SELECT ?= ci
 MKSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 UNSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/unsquashfs
 # Host-side fio dataset and images for the squashfs performance lane.
@@ -238,14 +237,11 @@ initramfs_pkgs:
 		--out-link $(PREBUILT_ROOT)/x86_64-initramfs-with-benchmark \
 		-A initramfs-image
 
-# The squashfs case tables and manifest; both feed the stamp inputs below.
+# The squashfs source directory and image generator; the stamp is refreshed
+# when either the generator or the manifest changes.
 SQFS_SRC := $(CUR_DIR)/src/regression/fs/squashfs
-# The squashfs image generator and its table inputs; the stamp is refreshed when
-# any of them changes.
 SQUASHFS_GEN_INPUTS := $(wildcard $(SQUASHFS_GEN_DIR)/*.py) \
 	$(SQUASHFS_GEN_DIR)/pinned_version.txt \
-	$(SQUASHFS_GEN_DIR)/ci-images.txt \
-	$(wildcard $(SQFS_SRC)/cases_*.tsv) \
 	$(SQFS_SRC)/images.sha256
 
 .PHONY: squashfs-host-tools
@@ -260,32 +256,16 @@ $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs: $(CUR_DIR)/nix/default.nix $(CUR_DIR)/../
 		--out-link $(SQUASHFS_HOST_TOOLS) \
 		-A squashfsTools
 
-.PHONY: squashfs-images squashfs-images-all
-squashfs-images: $(SQUASHFS_IMAGES_DIR)/.ci.stamp
-squashfs-images-all: $(SQUASHFS_IMAGES_DIR)/.all.stamp
+.PHONY: squashfs-images
+squashfs-images: $(SQUASHFS_IMAGES_DIR)/.stamp
 
-$(SQUASHFS_IMAGES_DIR)/.ci.stamp: $(SQUASHFS_GEN_INPUTS) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
-	@rm -f $(SQUASHFS_IMAGES_DIR)/.all.stamp
+$(SQUASHFS_IMAGES_DIR)/.stamp: $(SQUASHFS_GEN_INPUTS) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 	@mkdir -p $(SQUASHFS_IMAGES_DIR)
 	@command -v python3 >/dev/null || { echo "python3 is required to build the squashfs images" 1>&2; exit 1; }
 	python3 -I -B $(SQUASHFS_GEN_DIR)/gen_images.py \
 		--mksquashfs $(MKSQUASHFS) \
-		--out $(SQUASHFS_IMAGES_DIR) \
-		--select $(SQUASHFS_IMAGE_SELECT)
-	python3 -I -B $(SQUASHFS_GEN_DIR)/check_images.py $(SQUASHFS_IMAGES_DIR) --select ci
-	python3 -I -B $(SQUASHFS_GEN_DIR)/select_ci.py --out $(SQUASHFS_IMAGES_DIR)
-	@touch $@
-
-$(SQUASHFS_IMAGES_DIR)/.all.stamp: $(SQUASHFS_GEN_INPUTS) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
-	@rm -f $(SQUASHFS_IMAGES_DIR)/.ci.stamp
-	@mkdir -p $(SQUASHFS_IMAGES_DIR)
-	@command -v python3 >/dev/null || { echo "python3 is required to build the squashfs images" 1>&2; exit 1; }
-	python3 -I -B $(SQUASHFS_GEN_DIR)/gen_images.py \
-		--mksquashfs $(MKSQUASHFS) \
-		--out $(SQUASHFS_IMAGES_DIR) \
-		--select all
-	python3 -I -B $(SQUASHFS_GEN_DIR)/check_images.py $(SQUASHFS_IMAGES_DIR) --select all
-	python3 -I -B $(SQUASHFS_GEN_DIR)/select_ci.py --out $(SQUASHFS_IMAGES_DIR)
+		--out $(SQUASHFS_IMAGES_DIR)
+	python3 -I -B $(SQUASHFS_GEN_DIR)/check_images.py $(SQUASHFS_IMAGES_DIR)
 	@touch $@
 
 # Host-side fio dataset and images for the squashfs performance lane. The
@@ -436,7 +416,6 @@ format:
 .PHONY: check
 check:
 	@$(MAKE) --no-print-directory -C src/regression check
-	@python3 -I -B $(SQUASHFS_GEN_DIR)/check_tables.py
 	@../../tools/nixfmt.sh --check nix
 
 .PHONY: clean
