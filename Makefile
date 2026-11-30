@@ -190,7 +190,17 @@ endif
 
 # If the BENCHMARK is set, we will run the benchmark in the kernel mode.
 ifneq ($(BENCHMARK), none)
+ifneq ($(filter fio/squashfs_%,$(BENCHMARK)),)
+SQUASHFS_FIO_DIR ?= $(abspath test/initramfs/build/squashfs-fio)
+SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,gzip)
+ifneq ($(filter %_$(SQUASHFS_FIO_PROFILE),$(BENCHMARK)),$(BENCHMARK))
+$(error SQUASHFS_FIO_PROFILE must match the selected benchmark)
+endif
+# Read the size only when the command runs, after initramfs prepares the image.
+CARGO_OSDK_BUILD_ARGS += --init-args="/benchmark/common/bench_runner.sh $(BENCHMARK) asterinas /dev/vdd $${SQUASHFS_FIO_FILE_BYTES:-$$(stat -c %s "$(SQUASHFS_FIO_DIR)/root/silesia.tar")} $(SQUASHFS_FIO_PROFILE)"
+else
 CARGO_OSDK_BUILD_ARGS += --init-args="/benchmark/common/bench_runner.sh $(BENCHMARK) asterinas"
+endif
 endif
 
 ifeq ($(INTEL_TDX), 1)

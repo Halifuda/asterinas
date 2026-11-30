@@ -23,6 +23,10 @@ BENCH_LINUX_VIRTIOFS_WORK_DIR=""
 BENCH_LINUX_VIRTIOFSD_PID=""
 BENCH_LINUX_VIRTIOFS_SOCKET=""
 BENCH_VIRTIOFS_CACHE="auto"
+BENCH_FILESYSTEM=""
+BENCH_OUTPUT_DIR="${BENCH_OUTPUT_DIR:-}"
+SQUASHFS_CONDITIONS_FILE=""
+SQUASHFS_STAGE="configuration"
 # Keep this tag in sync with tools/qemu_args.sh and the virtiofs benchmark run.sh files.
 VIRTIOFS_TAG="aster-virtiofs"
 
@@ -44,6 +48,7 @@ parse_raw_results() {
     local result_file="$4"
     local parser="$5"
     local direction="$6"
+    local workload="$7" io_bytes="$8"
 
     # Extract and sanitize numeric results
     local linux_result aster_result
@@ -54,8 +59,21 @@ parse_raw_results() {
             ;;
         fio_json)
             source "${BENCHMARK_ROOT}/fio/common/parse_result.sh"
-            linux_result=$(extract_fio_result "$LINUX_OUTPUT" "$direction")
-            aster_result=$(extract_fio_result "$ASTER_OUTPUT" "$direction")
+            linux_result=$(extract_fio_result "$LINUX_OUTPUT" "$direction" "$workload")
+            aster_result=$(extract_fio_result "$ASTER_OUTPUT" "$direction" "$workload")
+            if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+                local system output
+                [[ "$io_bytes" != full ]] || io_bytes=$SQUASHFS_FIO_FILE_BYTES
+                for system in linux aster; do
+                    output=$LINUX_OUTPUT
+                    [[ "$system" != aster ]] || output=$ASTER_OUTPUT
+                    [[ $(tr -d '\r' <"$output" | grep -c '^BENCHMARK_EXIT_STATUS=') == 1 ]]
+                    tr -d '\r' <"$output" | grep -qx 'BENCHMARK_EXIT_STATUS=0'
+                    extract_fio_json "$output" > "$BENCH_OUTPUT_DIR/${system}_fio.json"
+                    validate_squashfs_fio_result "$BENCH_OUTPUT_DIR/${system}_fio.json" \
+                        "$workload" "$SQUASHFS_FIO_FILE_BYTES" "$io_bytes"
+                done
+            fi
             ;;
         *)
             echo "Error: Unknown result parser '$parser'" >&2
@@ -137,20 +155,62 @@ cleanup_linux_virtiofs() {
     rm -rf "$BENCH_LINUX_VIRTIOFS_WORK_DIR"
 }
 
+# Keep the original failure code even if writing the final record also fails.
+finish_squashfs_conditions() {
+    local exit_status=$?
+    trap - EXIT
+    set +e
+    {
+        printf '\n## Run status and actual commands\n\n'
+        printf 'Overall exit status: `%s`; last stage: `%s`.\n\n' "$exit_status" "$SQUASHFS_STAGE"
+        local system output
+        for system in aster linux; do
+            output="$BENCH_OUTPUT_DIR/${system}_output.txt"
+            printf '### %s\n\n' "$system"
+            printf '[raw log](%s_output.txt) - [fio JSON](%s_fio.json)\n\n' "$system" "$system"
+            if [[ "$system" == aster && -f "$BENCH_OUTPUT_DIR/aster_bundle.toml" ]]; then
+                printf '[actual OSDK launch configuration](aster_bundle.toml)\n\n'
+            fi
+            if [[ ! -f "$output" ]]; then
+                printf 'Not started; no command was executed.\n\n'
+                continue
+            fi
+            printf '```text\n'
+            # The first line is the exact host argv; the remaining lines come from the guest.
+            head -1 "$output"
+            tr -d '\r' < "$output" | awk '/^(GUEST_UNAME:|SQUASHFS_PROFILE=|HOST_EXIT_STATUS=|BENCHMARK_EXIT_STATUS=|ASTER_KERNEL_|PREPARED_INITRAMFS_|ASTER_INITRAMFS_|LINUX_INITRAMFS_|INITRAMFS_)/'
+            printf '```\n\n'
+        done
+        if [[ -f "$BENCH_OUTPUT_DIR/aster_fio.json" && -f "$BENCH_OUTPUT_DIR/linux_fio.json" ]]; then
+            printf '### Effective fio options\n\n| Option | Asterinas | Linux |\n| --- | --- | --- |\n'
+            jq -nr --slurpfile aster "$BENCH_OUTPUT_DIR/aster_fio.json" \
+                --slurpfile linux "$BENCH_OUTPUT_DIR/linux_fio.json" '
+                (($aster[0]."global options" // {}) + $aster[0].jobs[0]."job options") as $a
+                | (($linux[0]."global options" // {}) + $linux[0].jobs[0]."job options") as $l
+                | ["rw", "size", "io_size", "bs", "ioengine", "direct", "numjobs", "iodepth",
+                   "loops", "time_based", "ramp_time", "invalidate", "fsync_on_close",
+                   "allow_file_create", "randrepeat", "randseed", "random_generator", "norandommap"][] as $key
+                | "| \($key) | \($a[$key] // "unset") | \($l[$key] // "unset") |"
+            '
+        fi
+    } >> "$SQUASHFS_CONDITIONS_FILE"
+    exit "$exit_status"
+}
+
 # Run the specified benchmark with runtime configurations.
 run_benchmark() {
     local benchmark="$1"
     local run_mode="$2"
     local runtime_configs_str="$3" # String with key=value pairs, one per line
 
-    echo "Preparing libraries..."
-    prepare_libs
-
     # Default values
     local smp_val=1
     local mem_val="8G"
     local aster_scheme_cmd_part="SCHEME=iommu" # Default scheme
     local virtiofs="off"
+    local image_profile=""
+    local linux_initramfs="${BENCHMARK_ROOT}/../../build/initramfs.cpio.gz"
+    local prepared_initramfs_hash=""
 
     # Process runtime_configs_str to override defaults and gather extra args
     while IFS='=' read -r key value; do
@@ -169,6 +229,12 @@ run_benchmark() {
                      aster_scheme_cmd_part="SCHEME=${value}" # Override default
                  fi
                  ;;
+             "filesystem")
+                 BENCH_FILESYSTEM="$value"
+                 ;;
+             "image_profile")
+                 image_profile="$value"
+                 ;;
              "virtiofs")
                  virtiofs="$value"
                  ;;
@@ -178,6 +244,94 @@ run_benchmark() {
                  ;;
          esac
      done <<< "$runtime_configs_str"
+
+    if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+        if [[ -z "$BENCH_OUTPUT_DIR" ]]; then
+            BENCH_OUTPUT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/squashfs-fio-${benchmark##*/}.XXXXXX")
+        else
+            mkdir -p "$BENCH_OUTPUT_DIR"
+            [[ -z $(ls -A "$BENCH_OUTPUT_DIR") ]] || {
+                echo "Error: BENCH_OUTPUT_DIR must be empty to preserve previous results" >&2
+                return 1
+            }
+            BENCH_OUTPUT_DIR=$(cd "$BENCH_OUTPUT_DIR" && pwd)
+        fi
+        LINUX_OUTPUT="$BENCH_OUTPUT_DIR/linux_output.txt"
+        ASTER_OUTPUT="$BENCH_OUTPUT_DIR/aster_output.txt"
+        RESULT_TEMPLATE="$BENCH_OUTPUT_DIR/result_template.json"
+        SQUASHFS_CONDITIONS_FILE="$BENCH_OUTPUT_DIR/conditions.md"
+        trap finish_squashfs_conditions EXIT
+        cat > "$SQUASHFS_CONDITIONS_FILE" <<EOF
+# Squashfs fio test conditions
+
+| Condition | This run |
+| --- | --- |
+| Benchmark | $benchmark |
+| Squashfs image profile | $image_profile |
+| vCPU / memory | $smp_val / $mem_val |
+| Boot order | ${BENCH_SYSTEM_ORDER:-asterinas,linux} |
+| Repetitions | one fresh VM and one fio job per system; this directory holds one paired attempt |
+| Cache | fresh VM per system; after mount only the path and size are checked; file data is not pre-read; host and device caches are not dropped |
+| QEMU data disk | format=raw, readonly=on, cache=none, aio=threads |
+| Timeout | ${BENCH_TIMEOUT:-900} seconds per system; includes that command's build check, boot and fio; host preparation is outside it |
+| fio options | generated below from the actual fio JSON on success; actual argv, versions and status are kept in the raw logs |
+
+Started: $(date -u '+%Y-%m-%dT%H:%M:%SZ').
+EOF
+        echo "Using Squashfs fio work directory $BENCH_OUTPUT_DIR"
+        case "$image_profile" in
+            gzip|plain) ;;
+            *) echo "Error: Unsupported Squashfs fio image profile: $image_profile" >&2; return 1 ;;
+        esac
+        if [[ "$benchmark" != *"_$image_profile" || "$smp_val" != 1 || "$mem_val" != 8G
+            || -n "$aster_scheme_cmd_part" || -n "$platform" || "$virtiofs" != off
+            || "$run_mode" != guest_only || "${TARGET_ARCH:-x86_64}" != x86_64
+            || "${INITRAMFS:-on}" != on || "${INITRAMFS_SKIP_GZIP:-0}" == 1 ]]; then
+            echo "Error: Squashfs fio requires a matching profile, x86_64, 1 CPU, 8G, gzip initramfs, and the default scheme" >&2
+            return 1
+        fi
+        export SQUASHFS_FIO_PROFILE="$image_profile"
+        case "${BENCH_SYSTEM_ORDER:-asterinas,linux}" in
+            asterinas,linux|linux,asterinas) ;;
+            *) echo "Error: BENCH_SYSTEM_ORDER must be asterinas,linux or linux,asterinas" >&2; return 1 ;;
+        esac
+        SQUASHFS_STAGE="host preparation"
+        echo "Preparing libraries..."
+        prepare_libs 2> >(tee -a "$BENCH_OUTPUT_DIR/prepare_output.txt" >&2)
+        prepare_fs "$benchmark"
+        # Pin Linux to the prepared immutable image even if Asterinas rebuilds the symlink.
+        linux_initramfs=$(readlink -f "$linux_initramfs")
+        prepared_initramfs_hash=$(sha256sum "$linux_initramfs" | cut -d' ' -f1)
+        {
+            date -u '+started=%Y-%m-%dT%H:%M:%SZ'
+            uname -a
+            git -C "${BENCHMARK_ROOT}/../../../.." rev-parse HEAD
+            qemu-system-x86_64 --version
+            sha256sum "$LINUX_KERNEL" "${BENCHMARK_ROOT}/../../build/initramfs.cpio.gz"
+            printf 'system_order=%s\n' "${BENCH_SYSTEM_ORDER:-asterinas,linux}"
+            printf 'PREPARED_INITRAMFS_SHA256=%s\n' "$prepared_initramfs_hash"
+            printf 'asterinas_cpu=Icelake-Server,+x2apic,+vmx\nlinux_cpu=Icelake-Server,-pcid,+x2apic\n'
+            "${BENCHMARK_ROOT}/../../build/initramfs/benchmark/bin/fio" --version
+            printf 'FIO_BINARY_SHA256=%s\n' "$(sha256sum "${BENCHMARK_ROOT}/../../build/initramfs/benchmark/bin/fio" | cut -d' ' -f1)"
+        } > "$BENCH_OUTPUT_DIR/environment.txt"
+        {
+            printf '\n## Inputs and program identity\n\n'
+            printf 'Data file: `%s/root/silesia.tar`, %s bytes.\n\n' "$SQUASHFS_FIO_DIR" "$SQUASHFS_FIO_FILE_BYTES"
+            printf 'Image: `%s`, %s bytes.\n\n' "$SQUASHFS_FIO_IMAGE" "$(stat -c %s "$SQUASHFS_FIO_IMAGE")"
+            printf '[dataset record](dataset.txt) - [image record](image.txt) - [preparation log](prepare_output.txt)\n\n```text\n'
+            sha256sum "$SQUASHFS_FIO_DIR/root/silesia.tar" "$SQUASHFS_FIO_IMAGE"
+            sed -n '/^source_url=/p; /^archive_sha256=/p; /^tar_options=/p' "$BENCH_OUTPUT_DIR/dataset.txt"
+            head -8 "$BENCH_OUTPUT_DIR/image.txt"
+            cat "$BENCH_OUTPUT_DIR/environment.txt"
+            printf '```\n'
+        } >> "$SQUASHFS_CONDITIONS_FILE"
+    elif [[ -n "$BENCH_FILESYSTEM" || -n "$image_profile" ]]; then
+        echo "Error: Unsupported filesystem/image profile configuration" >&2
+        return 1
+    else
+        echo "Preparing libraries..."
+        prepare_libs
+    fi
 
     # Prepare commands for Asterinas and Linux using arrays
     local asterinas_cmd_arr=(make run_kernel "BENCHMARK=${benchmark}")
@@ -193,6 +347,10 @@ run_benchmark() {
     )
     if [[ "$platform" == "tdx" ]]; then
         asterinas_cmd_arr+=(INTEL_TDX=1)
+    fi
+    if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+        # Make's default scheme is the literal empty quoted string.
+        asterinas_cmd_arr+=('SCHEME=""' INTEL_TDX=0 TARGET_ARCH=x86_64 INITRAMFS=on)
     fi
 
     if [[ "$virtiofs" == "on" ]]; then
@@ -221,7 +379,7 @@ run_benchmark() {
         -machine q35,kernel-irqchip=split
         --enable-kvm
         -kernel "${LINUX_KERNEL}"
-        -initrd "${BENCHMARK_ROOT}/../../build/initramfs.cpio.gz"
+        -initrd "$linux_initramfs"
         -drive "if=none,format=raw,id=x0,file=${BENCHMARK_ROOT}/../../build/ext2.img"
         -device "virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
         -drive "if=none,format=raw,id=nvme0n1,file=${BENCHMARK_ROOT}/../../build/nvme0n1.img"
@@ -231,6 +389,19 @@ run_benchmark() {
         -netdev "tap,id=net01,script=${BENCHMARK_ROOT}/../../../../tools/net/qemu-ifup.sh,downscript=${BENCHMARK_ROOT}/../../../../tools/net/qemu-ifdown.sh,vhost=on"
         -nographic
     )
+    if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+        linux_cmd_arr+=(
+            -drive "if=none,format=raw,id=squashfsfio,file=${SQUASHFS_FIO_IMAGE},readonly=on,cache=none,aio=threads"
+            -device "virtio-blk-pci,bus=pcie.0,addr=0xa,drive=squashfsfio,serial=squashfs-fio,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+        )
+        # Linux sees one default virtio disk; Asterinas sees three.
+        local index
+        for index in "${!linux_cmd_arr[@]}"; do
+            if [[ "${linux_cmd_arr[$index]}" == console=* ]]; then
+                linux_cmd_arr[$index]="console=ttyS0 mitigations=off hugepages=0 transparent_hugepage=never quiet rdinit=/benchmark/common/bench_runner.sh -- ${benchmark} linux /dev/vdb ${SQUASHFS_FIO_FILE_BYTES} ${SQUASHFS_FIO_PROFILE}"
+            fi
+        done
+    fi
     if [[ "$platform" != "tdx" ]]; then
         linux_cmd_arr+=(
             -cpu Icelake-Server,-pcid,+x2apic
@@ -259,16 +430,103 @@ run_benchmark() {
     # Run the benchmark depending on the mode
     case "${run_mode}" in
         "guest_only")
-            echo "Running benchmark ${benchmark} on Asterinas..."
-            # Execute directly from array, redirect stderr to stdout, then tee
-            "${asterinas_cmd_arr[@]}" 2>&1 | tee "${ASTER_OUTPUT}"
-            prepare_fs "$benchmark"
-            if [[ "$virtiofs" == "on" ]]; then
-                start_linux_virtiofsd
+            if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+                local system output system_order="${BENCH_SYSTEM_ORDER:-asterinas,linux}"
+                local -a command systems=("${system_order%,*}" "${system_order#*,}")
+                source "${BENCHMARK_ROOT}/fio/common/parse_result.sh"
+                for system in "${systems[@]}"; do
+                    if [[ "$system" == asterinas ]]; then
+                        command=("${asterinas_cmd_arr[@]}")
+                        output=$ASTER_OUTPUT
+                    else
+                        command=("${linux_cmd_arr[@]}")
+                        output=$LINUX_OUTPUT
+                    fi
+                    echo "Running benchmark ${benchmark} on ${system}..."
+                    printf '%q ' "${command[@]}" > "$output"
+                    printf '\n' >> "$output"
+                    SQUASHFS_STAGE="$system build/boot/fio"
+                    local status=0
+                    timeout --foreground --kill-after=10 "${BENCH_TIMEOUT:-900}" \
+                        "${command[@]}" 2>&1 | tee -a "$output" || status=$?
+                    printf '\nHOST_EXIT_STATUS=%s\n' "$status" | tee -a "$output"
+                    local actual_initramfs="$linux_initramfs" initramfs_prefix=LINUX
+                    if [[ "$system" == asterinas ]]; then
+                        actual_initramfs=""
+                        initramfs_prefix=ASTER
+                        local kernel_bundle="${BENCHMARK_ROOT}/../../../../target/osdk/asterinas/asterinas-osdk-bin"
+                        local kernel_hash
+                        if tr -d '\r' < "$output" | grep -E '^(GUEST_UNAME:|qemu-system-x86_64:)' >/dev/null; then
+                            if tr -d '\r' < "$output" | grep '^GUEST_UNAME:' >/dev/null; then
+                                echo 'ASTER_KERNEL_IDENTITY=guest start confirmed' | tee -a "$output"
+                            else
+                                echo 'ASTER_KERNEL_IDENTITY=QEMU start observed; guest execution unconfirmed' | tee -a "$output"
+                            fi
+                            local bundle_dir="${kernel_bundle%/*}" bundle_initramfs
+                            if [[ -f "$bundle_dir/bundle.toml" ]]; then
+                                cp "$bundle_dir/bundle.toml" "$BENCH_OUTPUT_DIR/aster_bundle.toml"
+                                bundle_initramfs=$(awk -F '"' '
+                                    $0 == "[initramfs]" { in_initramfs = 1; next }
+                                    /^\[/ { in_initramfs = 0 }
+                                    in_initramfs && /^path = / { print $2; exit }
+                                ' "$BENCH_OUTPUT_DIR/aster_bundle.toml")
+                                case "$bundle_initramfs" in
+                                    /*) actual_initramfs="$bundle_initramfs" ;;
+                                    ?*) actual_initramfs="$bundle_dir/$bundle_initramfs" ;;
+                                esac
+                            fi
+                            if kernel_hash=$(sha256sum "$kernel_bundle"); then
+                                printf 'ASTER_KERNEL_SHA256=%s\n' "$kernel_hash" | tee -a "$output"
+                                printf '%s\n' "$kernel_hash" >> "$BENCH_OUTPUT_DIR/environment.txt"
+                            else
+                                echo 'ASTER_KERNEL_IDENTITY=unconfirmed: launch observed but bundle is unavailable' | tee -a "$output"
+                            fi
+                        else
+                            echo 'ASTER_KERNEL_IDENTITY=unconfirmed: no guest or QEMU start marker; previous bundle not attributed to this run' | tee -a "$output"
+                        fi
+                    fi
+                    if [[ "$status" == 0 ]] && tr -d '\r' < "$output" | grep -qx 'BENCHMARK_EXIT_STATUS=0'; then
+                        local fio_json="$BENCH_OUTPUT_DIR/${system/asterinas/aster}_fio.json"
+                        if extract_fio_json "$output" > "$fio_json.tmp"; then
+                            mv "$fio_json.tmp" "$fio_json"
+                        else
+                            rm -f "$fio_json.tmp"
+                        fi
+                    fi
+                    local actual_initramfs_hash
+                    printf 'PREPARED_INITRAMFS_SHA256=%s\n' "$prepared_initramfs_hash" | tee -a "$output"
+                    if [[ -n "$actual_initramfs" && -f "$actual_initramfs" ]] \
+                        && actual_initramfs_hash=$(sha256sum "$actual_initramfs" | cut -d' ' -f1); then
+                        printf '%s_INITRAMFS_PATH=%s\n%s_INITRAMFS_SHA256=%s\n' \
+                            "$initramfs_prefix" "$actual_initramfs" "$initramfs_prefix" "$actual_initramfs_hash" | tee -a "$output"
+                        if [[ "$actual_initramfs_hash" == "$prepared_initramfs_hash" ]]; then
+                            echo 'INITRAMFS_MATCH=1' | tee -a "$output"
+                        else
+                            echo 'INITRAMFS_MATCH=0: actual guest image differs from prepared image' | tee -a "$output"
+                            if [[ "$status" == 0 ]]; then
+                                status=1
+                                SQUASHFS_STAGE="$system initramfs verification"
+                            fi
+                        fi
+                    else
+                        echo 'INITRAMFS_IDENTITY=unconfirmed: no launched guest image could be identified' | tee -a "$output"
+                        if [[ "$status" == 0 ]]; then
+                            status=1
+                            SQUASHFS_STAGE="$system initramfs verification"
+                        fi
+                    fi
+                    [[ "$status" == 0 ]] || return "$status"
+                done
+            else
+                echo "Running benchmark ${benchmark} on Asterinas..."
+                "${asterinas_cmd_arr[@]}" 2>&1 | tee "${ASTER_OUTPUT}"
+                prepare_fs "$benchmark"
+                if [[ "$virtiofs" == "on" ]]; then
+                    start_linux_virtiofsd
+                fi
+                echo "Running benchmark ${benchmark} on Linux..."
+                "${linux_cmd_arr[@]}" 2>&1 | tee "${LINUX_OUTPUT}"
             fi
-            echo "Running benchmark ${benchmark} on Linux..."
-            # Execute directly from array, redirect stderr to stdout, then tee
-            "${linux_cmd_arr[@]}" 2>&1 | tee "${LINUX_OUTPUT}"
             ;;
         "host_guest")
             # Note: host_guest_bench_runner.sh expects commands as single strings.
@@ -302,7 +560,7 @@ run_benchmark() {
 parse_results() {
     local bench_result="$1"
 
-    local search_pattern nth_occurrence result_index unit legend parser direction
+    local search_pattern nth_occurrence result_index unit legend parser direction workload io_bytes result_file
     search_pattern=$(yq -r '.result_extraction.search_pattern // empty' "$bench_result")
     nth_occurrence=$(yq -r '.result_extraction.nth_occurrence // 1' "$bench_result")
     result_index=$(yq -r '.result_extraction.result_index // empty' "$bench_result")
@@ -310,6 +568,8 @@ parse_results() {
     legend=$(yq -r '.chart.legend // "{system}"' "$bench_result")
     parser=$(yq -r '.result_extraction.parser // "text"' "$bench_result")
     direction=$(yq -r '.result_extraction.direction // empty' "$bench_result")
+    workload=$(yq -r '.result_extraction.workload // empty' "$bench_result")
+    io_bytes=$(yq -r '.result_extraction.io_bytes // empty' "$bench_result")
 
     if [[ "$parser" == "fio_json" && "$unit" != "MB/s" ]]; then
         echo "Error: The fio_json parser produces results in MB/s." >&2
@@ -317,21 +577,30 @@ parse_results() {
     fi
 
     generate_template "$unit" "$legend"
-    parse_raw_results "$search_pattern" "$nth_occurrence" "$result_index" "$(extract_result_file "$bench_result")" "$parser" "$direction"
+    result_file=$(extract_result_file "$bench_result")
+    if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+        result_file="$BENCH_OUTPUT_DIR/$result_file"
+    fi
+    parse_raw_results "$search_pattern" "$nth_occurrence" "$result_index" "$result_file" "$parser" "$direction" "$workload" "$io_bytes"
 }
 
 # Clean up temporary files
 cleanup() {
     echo "Cleaning up..."
-    rm -f "${LINUX_OUTPUT}" "${ASTER_OUTPUT}" "${RESULT_TEMPLATE}"
+    if [[ "$BENCH_FILESYSTEM" == squashfs ]]; then
+        # Deliberately keep conditions, both logs and fio JSON for inspection.
+        echo "Preserving benchmark output in $BENCH_OUTPUT_DIR"
+    else
+        rm -f "${LINUX_OUTPUT}" "${ASTER_OUTPUT}" "${RESULT_TEMPLATE}"
+    fi
 }
 
 # Main function to coordinate the benchmark run
 main() {
-    local benchmark="$1"
-    local platform="$2"
+    local benchmark="${1:-}"
+    local platform="${2:-}"
 
-    if [[ -z "${BENCHMARK_ROOT}/${benchmark}" ]]; then
+    if [[ -z "$benchmark" || ! -d "${BENCHMARK_ROOT}/${benchmark}" ]]; then
         echo "Error: No benchmark specified" >&2
         exit 1
     fi
@@ -367,6 +636,7 @@ main() {
     run_benchmark "$benchmark" "$run_mode" "$runtime_configs_str"
 
     # Parse results if benchmark configuration exists
+    [[ "$BENCH_FILESYSTEM" != squashfs ]] || SQUASHFS_STAGE="result validation"
     if [[ -f "$bench_result" ]]; then
         parse_results "$bench_result"
     else
@@ -377,6 +647,7 @@ main() {
 
     # Cleanup temporary files
     cleanup
+    [[ "$BENCH_FILESYSTEM" != squashfs ]] || SQUASHFS_STAGE="complete"
     echo "Benchmark completed successfully."
 }
 

@@ -30,6 +30,9 @@
 #  - SQUASHFS_TEST_IMAGES: colon- or space-separated squashfs image paths; when
 #    non-empty, attach each one as an extra virtio-blk device (drives x5..xN,
 #    serials "vsqfs" or "vsqfs0"..."vsqfsN").
+#  - SQUASHFS_FIO_IMAGE: path to the squashfs fio benchmark image; when set,
+#    attach it as one read-only virtio-blk disk at pcie.0 addr 0xa with serial
+#    "squashfs-fio". It requires the normal x86_64 scheme and no xfstests disks.
 #  - SQUASHFS_TEST_IMAGE: legacy single-image form, folded into the list when
 #    SQUASHFS_TEST_IMAGES is empty.
 #  - SQUASHFS_IMAGES: "off" turns the default image list off; any other value
@@ -52,6 +55,7 @@ CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
 SQUASHFS_TEST_IMAGE=${SQUASHFS_TEST_IMAGE:-}
 SQUASHFS_TEST_IMAGES=${SQUASHFS_TEST_IMAGES:-}
+SQUASHFS_FIO_IMAGE=${SQUASHFS_FIO_IMAGE:-}
 SQUASHFS_IMAGES=${SQUASHFS_IMAGES:-on}
 if [ -z "$SQUASHFS_TEST_IMAGES" ] && [ -n "$SQUASHFS_TEST_IMAGE" ]; then
     SQUASHFS_TEST_IMAGES=$SQUASHFS_TEST_IMAGE
@@ -366,6 +370,19 @@ if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 0 ]; then
     "
         fi
     done
+fi
+
+# The squashfs fio benchmark attaches one additional read-only disk after the
+# three default disks. Its addr 0xa must stay free of the xfstests disks.
+if [ -n "${SQUASHFS_FIO_IMAGE:-}" ]; then
+    if [ "$1" != normal ] || [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = true ]; then
+        echo "Squashfs fio requires the normal x86_64 QEMU scheme and no xfstests disks" >&2
+        exit 1
+    fi
+    QEMU_ARGS="$QEMU_ARGS \
+        -drive if=none,format=raw,id=squashfsfio,file=$SQUASHFS_FIO_IMAGE,readonly=on,cache=none,aio=threads \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=squashfsfio,serial=squashfs-fio,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+    "
 fi
 
 # Add xfstests devices when the selected file system needs block devices.
