@@ -4,8 +4,7 @@
 //!
 //! Each method forwards in one line to the file that owns the answer, so this file
 //! lists what the filesystem promises rather than how it delivers it. [`super::inode`]
-//! implements the page-cache backend instead, because no caller asks the filesystem
-//! about its two methods.
+//! implements the page-cache backend instead.
 
 use core::time::Duration;
 

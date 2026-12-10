@@ -39,14 +39,21 @@ use crate::{
     vm::page_cache::{LockedCachePage, PageCache, PageCacheBackend, Vmo},
 };
 
+/// One inode of a mount: its decoded record and the page cache behind a regular file.
 pub(in squashfs) struct SquashfsInode {
+    /// The decoded record this inode stands for.
     record: InodeRecord,
+    /// The page cache of a regular file with content; every other kind has none.
     page_cache: Option<RwMutex<PageCache>>,
+    /// The mount, held weakly so no inode keeps it alive.
     fs: Weak<Squashfs>,
+    /// The VFS extension state attached to this inode.
     extension: Extension,
 }
 
 impl SquashfsInode {
+    /// Creates an inode for `record`, with a page cache only when the record is a regular
+    /// file that has content.
     pub(in squashfs) fn new(
         record: InodeRecord,
         fs: Weak<Squashfs>,
@@ -82,7 +89,7 @@ impl SquashfsInode {
         &self.record
     }
 
-    /// Return the directory body of a directory inode.
+    /// Returns the directory body of a directory inode.
     fn dir_record(&self) -> DirBody<'_> {
         self.record().dir()
     }
@@ -187,7 +194,7 @@ impl SquashfsInode {
         Self::vfs_inode_type(self.record().kind())
     }
 
-    /// Map an image inode kind to the VFS inode type.
+    /// Maps an image inode kind to the VFS inode type.
     fn vfs_inode_type(kind: InodeKind) -> InodeType {
         match kind {
             InodeKind::Dir | InodeKind::ExtendedDir => InodeType::Dir,
@@ -240,22 +247,31 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
+    /// Returns the record's timestamp as the access time.
+    ///
+    /// The image stores one time per inode, so `atime`, `mtime`, and `ctime` all report this
+    /// same value, and the three setters are no-ops.
     pub(in squashfs) fn atime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
+    /// Ignores the time; the image's one timestamp cannot change.
     pub(in squashfs) fn set_atime_impl(&self, _time: Duration) {}
 
+    /// Returns the same image timestamp as [`Self::atime_impl`].
     pub(in squashfs) fn mtime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
+    /// Ignores the time; see [`Self::atime_impl`].
     pub(in squashfs) fn set_mtime_impl(&self, _time: Duration) {}
 
+    /// Returns the same image timestamp as [`Self::atime_impl`].
     pub(in squashfs) fn ctime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
+    /// Ignores the time; see [`Self::atime_impl`].
     pub(in squashfs) fn set_ctime_impl(&self, _time: Duration) {}
 
     pub(in squashfs) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
@@ -463,10 +479,16 @@ impl SquashfsInode {
     /// Returns one extended attribute's value, or its length when the writer is empty.
     ///
     /// `XattrNamespace::System` fails with `EOPNOTSUPP` first, before the table's
-    /// existence, the inode type, and the xattr index are checked: the image has no
-    /// handler for that prefix, and Linux reaches the same code at its handler lookup.
+    /// existence, the inode type, and the xattr index are checked: the mount has no
+    /// handler for that prefix.
     /// A mount without an xattr table, an inode without an index, and a name absent
     /// from the group all fail with `ENODATA`.
+    ///
+    /// Linux answers a `system.*` lookup with the same error at its handler lookup, before
+    /// any filesystem handler runs.
+    ///
+    /// Reference:
+    /// <https://elixir.bootlin.com/linux/v6.17/source/fs/xattr.c#L410-L425>
     pub(in squashfs) fn get_xattr_impl(
         &self,
         name: XattrName,
@@ -579,7 +601,7 @@ impl SquashfsInode {
         &self.extension
     }
 
-    /// Read a page that lies in the file's fragment tail.
+    /// Reads a page that lies in the file's fragment tail.
     ///
     /// The page's bytes begin at `page_offset_in_block` within the tail, and the tail
     /// begins at `fragment_in_block_offset` in the decoded fragment block,
@@ -631,7 +653,6 @@ impl PageCacheBackend for SquashfsInode {
         _io_batch: &mut IoBatch,
     ) -> Result<()> {
         let file = self.record().file();
-        // Block = idx * PAGE_SIZE / block_size; the page starts at the remainder.
         let fs = self.mount();
         let block_size = fs.image().super_block().block_size();
         let file_size = file.file_size() as usize;

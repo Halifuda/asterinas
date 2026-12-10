@@ -9,6 +9,11 @@
 //!
 //! Layers depend one way only: the VFS calls down into the readers, which call the format.
 //!
+//! # Data model
+//!
+//! One mount is one `Squashfs` value over one opened image. The image and the metadata cache
+//! feed the table readers in [`reader`], and each reader returns records from [`format`].
+//!
 //! # Module map
 //!
 //! | Submodule | Responsibility |
