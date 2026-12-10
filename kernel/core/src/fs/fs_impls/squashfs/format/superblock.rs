@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The 96-byte superblock every reader of a mount takes its numbers from.
+//! The superblock every reader of a mount takes its numbers from.
 //!
 //! The superblock is the only record a mount reads before it trusts anything else:
 //! magic, version, block size and its logarithm, the position and length of every
@@ -15,22 +15,26 @@ use ostd::{const_assert, mm::PAGE_SIZE};
 use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
 use crate::prelude::Pod;
 
+/// An absolute byte position in the image.
 pub(in squashfs) type ImageOffset = u64;
 
+/// The table start an image records when it has no such table.
 pub(in squashfs) const NO_TABLE_START: ImageOffset = ImageOffset::MAX;
 
 /// The 96-byte superblock record of a Squashfs 4.0 image.
 ///
 /// The fields are laid out in the order and at the widths of the format's
 /// `struct squashfs_super_block`, so `size_of::<SuperBlock>()` is the record's
-/// width and the type can be read straight out of the image bytes.
+/// width and the type can be read straight out of the image bytes. The `mkfs_time`
+/// and `flags` words exist only to tile that layout; this driver reads neither.
 ///
 /// # Invariants
 ///
-/// A value returned by [`SuperBlock::decode`] has passed the magic, version,
-/// block-size, table-order, and root-inode checks. A value built by
-/// `Pod::from_bytes` has not; the type cannot tell the two apart, so readers must
-/// only obtain one through `decode`.
+/// A value returned by [`SuperBlock::decode`] has passed the magic, version, and
+/// block-size checks, the table-order checks, and the check that the root inode's
+/// offset does not exceed the metadata block size. A value built by `Pod::from_bytes`
+/// has not; the type cannot tell the two apart, so readers must only obtain one
+/// through `decode`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct SuperBlock {
@@ -58,24 +62,25 @@ pub(in squashfs) struct SuperBlock {
 const_assert!(size_of::<SuperBlock>() == 96);
 
 impl SuperBlock {
+    /// The magic word every Squashfs 4.0 image starts with.
     pub(in squashfs) const MAGIC: u32 = 0x7371_7368;
 
-    /// Cap the block log at the largest value the format allows.
+    /// The largest block log the format allows.
     const BLOCK_LOG_MAX: u16 = 20;
 
-    /// Cap the block size at one mebibyte.
+    /// The largest block size, one mebibyte.
     const BLOCK_SIZE_MAX: u32 = 1 << Self::BLOCK_LOG_MAX;
 
-    /// Name the major version this driver reads.
+    /// The major version this driver reads.
     const VERSION_MAJOR: u16 = 4;
 
-    /// Name the minor version this driver reads.
+    /// The minor version this driver reads.
     const VERSION_MINOR: u16 = 0;
 
-    /// Name the high bit a stored length must leave clear.
+    /// The high bit a stored length must leave clear.
     const STORED_BYTES_HIGH_BIT: u64 = 1 << 63;
 
-    /// Read the superblock from exactly its 96 image bytes.
+    /// Decodes the superblock from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -92,6 +97,8 @@ impl SuperBlock {
         if record.block_size > Self::BLOCK_SIZE_MAX {
             return None;
         }
+        // Bound the log before shifting: `1 << block_log` is evaluated below, and a log
+        // the format does not allow must not reach that shift.
         if record.block_log > Self::BLOCK_LOG_MAX {
             return None;
         }
@@ -118,7 +125,8 @@ impl SuperBlock {
             return None;
         }
 
-        // A fragment table start means something only when the fragment count is nonzero.
+        // Every later table starts after the directory data; the fragment table counts
+        // only when the image states fragments.
         let mut next_table = record.stored_bytes;
         if record.fragments != 0 {
             next_table = next_table.min(record.fragment_table_start);

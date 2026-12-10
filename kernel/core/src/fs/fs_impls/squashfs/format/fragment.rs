@@ -40,7 +40,7 @@ pub(in squashfs) struct FragmentEntry {
 const_assert!(size_of::<FragmentEntry>() == 16);
 
 impl FragmentEntry {
-    /// Read one fragment entry from its 16 image bytes.
+    /// Decodes one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -54,39 +54,39 @@ impl FragmentEntry {
         Some(record)
     }
 
-    /// Return the fragment block's absolute image position.
+    /// Returns the fragment block's absolute image position.
     pub(in squashfs) fn block_start(&self) -> ImageOffset {
         self.block_start
     }
 
-    /// Return the number of bytes the fragment block occupies on the image.
+    /// Returns the number of bytes the fragment block occupies on the image.
     pub(in squashfs) fn stored_len(&self) -> usize {
         self.size().stored_len()
     }
 
-    /// Return whether the fragment block is stored uncompressed.
+    /// Returns whether the fragment block is stored uncompressed.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
         self.size().is_uncompressed()
     }
 
-    /// Decode the size word the record was validated with.
+    /// Decodes the size word the record was validated with.
     fn size(&self) -> SizeWord {
         SizeWord::decode(self.size_word).expect("decode checked the fragment's size word")
     }
 }
 
-/// Name one metadata block of the fragment table.
+/// A reference to one metadata block of the fragment table.
 ///
-/// The index entry is an absolute image position, not one relative to the table,
-/// so reading it here keeps the two apart.
+/// The position is absolute, not table-relative, so reading it here keeps the two
+/// apart.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct FragmentIndexEntry {
-    /// Hold the absolute image position of the metadata block.
+    /// The absolute image position of the metadata block.
     block_position: ImageOffset,
 }
 
 impl FragmentIndexEntry {
-    /// Read one fragment index entry from its eight image bytes.
+    /// Decodes one fragment index entry from its eight image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<ImageOffset>() {
             return None;
@@ -96,7 +96,7 @@ impl FragmentIndexEntry {
         Some(Self { block_position })
     }
 
-    /// Return the metadata block's absolute image position.
+    /// Returns the metadata block's absolute image position.
     pub(in squashfs) fn block_position(&self) -> ImageOffset {
         self.block_position
     }

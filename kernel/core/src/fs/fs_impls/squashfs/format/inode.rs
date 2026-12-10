@@ -19,7 +19,7 @@ use crate::prelude::Pod;
 /// The image's no-attribute marker in an inode's xattr index field.
 pub(in squashfs) const NO_XATTR_INDEX: u32 = 0xffff_ffff;
 
-/// List the kinds a directory entry's type word names, in 1-based order.
+/// The kinds a directory entry's type word names, in 1-based order.
 const DIR_ENTRY_KINDS: [InodeKind; 7] = [
     InodeKind::Dir,
     InodeKind::File,
@@ -30,9 +30,13 @@ const DIR_ENTRY_KINDS: [InodeKind; 7] = [
     InodeKind::Socket,
 ];
 
-/// Bound the entry types the directory table defines, zero meaning unknown.
+/// The number of entry types the directory table defines; zero names an unknown type.
 pub(in squashfs) const MAX_DIR_ENTRY_TYPE: u16 = DIR_ENTRY_KINDS.len() as u16;
 
+/// The kind of object an inode describes.
+///
+/// The basic kinds (types 1 to 7) and the extended kinds (8 to 14) name the same
+/// objects; they differ in the body that follows the header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in squashfs) enum InodeKind {
     Dir,
@@ -52,6 +56,8 @@ pub(in squashfs) enum InodeKind {
 }
 
 impl InodeKind {
+    /// Returns the kind an inode type word names, or `None` for a word the format does
+    /// not define.
     pub(in squashfs) fn from_inode_type(word: u16) -> Option<Self> {
         match word {
             1 => Some(Self::Dir),
@@ -72,13 +78,15 @@ impl InodeKind {
         }
     }
 
+    /// Returns the kind a directory entry's type word names, or `None` when the word is
+    /// zero or above [`MAX_DIR_ENTRY_TYPE`].
     pub(in squashfs) fn from_dir_entry_type(word: u16) -> Option<Self> {
         let index = usize::from(word.checked_sub(1)?);
         DIR_ENTRY_KINDS.get(index).copied()
     }
 }
 
-/// Name an inode by its table-relative offset and its offset in the metadata block.
+/// An inode named by its table-relative offset and its offset in the metadata block.
 ///
 /// The eight bytes are the shared reference's, so `size_of::<InodeRef>()` is the
 /// record's width; the 48-bit bound on the table offset belongs to
@@ -88,31 +96,46 @@ impl InodeKind {
 pub(in squashfs) struct InodeRef(TableRef);
 
 impl InodeRef {
+    /// Builds the reference from its two parts.
     pub(in squashfs) fn from_parts(inode_table_offset: u64, in_block_offset: u16) -> Option<Self> {
         TableRef::from_parts(inode_table_offset, in_block_offset).map(Self)
     }
 
+    /// Returns the offset inside the inode table.
     pub(in squashfs) fn inode_table_offset(&self) -> u64 {
         self.0.table_offset()
     }
 
+    /// Returns the offset inside the decoded metadata block.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.0.in_block_offset()
     }
 }
 
+/// The 16-byte header that opens every inode record.
+///
+/// The type word selects the body that follows. The rest of the header is the same for
+/// every kind: permission bits, the id-table indices of owner and group, the
+/// modification time, and the inode number.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct InodeHeader {
+    /// The type word that selects the body.
     inode_type: u16,
+    /// The permission bits.
     mode: u16,
+    /// The index of the owning user in the id table.
     uid_index: u16,
+    /// The index of the owning group in the id table.
     gid_index: u16,
+    /// The modification time, in seconds since the epoch.
     mtime: u32,
+    /// The inode number.
     inode_number: u32,
 }
 
 impl InodeHeader {
+    /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -120,26 +143,32 @@ impl InodeHeader {
         Some(Self::from_bytes(bytes))
     }
 
+    /// Returns the type word that selects the body.
     pub(in squashfs) fn inode_type(&self) -> u16 {
         self.inode_type
     }
 
+    /// Returns the permission bits.
     pub(in squashfs) fn mode(&self) -> u16 {
         self.mode
     }
 
+    /// Returns the index of the owning user in the id table.
     pub(in squashfs) fn uid_index(&self) -> u16 {
         self.uid_index
     }
 
+    /// Returns the index of the owning group in the id table.
     pub(in squashfs) fn gid_index(&self) -> u16 {
         self.gid_index
     }
 
+    /// Returns the modification time, in seconds since the epoch.
     pub(in squashfs) fn mtime(&self) -> u32 {
         self.mtime
     }
 
+    /// Returns the inode number.
     pub(in squashfs) fn inode_number(&self) -> u32 {
         self.inode_number
     }
@@ -147,18 +176,28 @@ impl InodeHeader {
 
 const_assert!(size_of::<InodeHeader>() == 16);
 
+/// The basic regular file's body.
+///
+/// Where the data blocks start, the fragment that holds the tail and the tail's offset
+/// inside it, and the file's length.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct RegInode {
+    /// The absolute image position of the first data block.
     data_block_start: u32,
+    /// The fragment index, or `NO_FRAGMENT_MARKER` when no fragment holds the tail.
     fragment_index: u32,
+    /// The tail's byte offset inside the fragment block.
     fragment_in_block_offset: u32,
+    /// The file's length in bytes.
     file_size: u32,
 }
 
 impl RegInode {
+    /// The fragment index that says the file keeps no tail in a fragment block.
     pub(in squashfs) const NO_FRAGMENT_MARKER: u32 = 0xffff_ffff;
 
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -166,27 +205,33 @@ impl RegInode {
         Some(Self::from_bytes(bytes))
     }
 
+    /// Returns the absolute image position of the first data block.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         u64::from(self.data_block_start)
     }
 
+    /// Returns the fragment index, or `NO_FRAGMENT_MARKER` when no fragment holds the
+    /// tail.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
         self.fragment_index
     }
 
+    /// Returns the tail's byte offset inside the fragment block.
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
         self.fragment_in_block_offset
     }
 
+    /// Returns the file's length in bytes.
     pub(in squashfs) fn file_size(&self) -> u32 {
         self.file_size
     }
 
-    /// Report whether the file keeps its tail in a fragment block.
+    /// Returns whether the file keeps its tail in a fragment block.
     fn has_fragment(&self) -> bool {
         self.fragment_index() != Self::NO_FRAGMENT_MARKER
     }
 
+    /// Returns the number of data blocks the file's block list holds.
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
         let file_size = self.file_size() as usize;
         if self.has_fragment() {
@@ -196,6 +241,10 @@ impl RegInode {
         }
     }
 
+    /// Returns the decoded length of the file's last data block.
+    ///
+    /// The last block is full when a fragment holds the tail, and when the length
+    /// divides the block size.
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
         if self.has_fragment() {
             return block_size;
@@ -210,7 +259,7 @@ impl RegInode {
 
 const_assert!(size_of::<RegInode>() == 16);
 
-/// Hold the LREG body's fixed-width fields in the image's order.
+/// The extended regular file's body, in the image's order.
 ///
 /// The body is forty bytes: three 8-byte values, then four 4-byte values.
 /// With the shared 16-byte header the whole fixed part is 56 bytes,
@@ -218,19 +267,19 @@ const_assert!(size_of::<RegInode>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LRegInode {
-    /// Hold the first data block's absolute image position.
+    /// The first data block's absolute image position.
     data_block_start: u64,
-    /// Hold the file's length in bytes.
+    /// The file's length in bytes.
     file_size: u64,
-    /// Hold the number of sparse bytes the file states.
+    /// The number of sparse bytes the file states.
     sparse: u64,
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
+    /// The fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
     fragment_index: u32,
-    /// Hold the tail's byte offset inside the fragment block.
+    /// The tail's byte offset inside the fragment block.
     fragment_in_block_offset: u32,
-    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -263,7 +312,7 @@ impl LRegInode {
         self.nlink
     }
 
-    /// Returns the fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
+    /// Returns the fragment index.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
         self.fragment_index
     }
@@ -273,7 +322,7 @@ impl LRegInode {
         self.fragment_in_block_offset
     }
 
-    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -281,17 +330,27 @@ impl LRegInode {
 
 const_assert!(size_of::<LRegInode>() == 40);
 
+/// The basic directory's body.
+///
+/// The stored size counts the directory data and the three bytes the format does not
+/// store for `.` and `..`; the offset is relative to the directory table.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct DirInode {
+    /// The table-relative offset of the directory's metadata block.
     directory_table_offset: u32,
+    /// The hard link count the image states.
     nlink: u32,
+    /// The directory data's byte count plus the three synthesized bytes.
     stored_size_plus_dot_entries: u16,
+    /// The directory data's offset inside the first metadata block.
     in_block_offset: u16,
+    /// The parent directory's inode number.
     parent_inode: u32,
 }
 
 impl DirInode {
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -299,22 +358,27 @@ impl DirInode {
         Some(Self::from_bytes(bytes))
     }
 
+    /// Returns the table-relative offset of the directory's metadata block.
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
         self.directory_table_offset
     }
 
+    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
+    /// Returns the directory data's byte count plus the three synthesized bytes.
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u16 {
         self.stored_size_plus_dot_entries
     }
 
+    /// Returns the directory data's offset inside the first metadata block.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.in_block_offset
     }
 
+    /// Returns the parent directory's inode number.
     pub(in squashfs) fn parent_inode(&self) -> u32 {
         self.parent_inode
     }
@@ -322,7 +386,7 @@ impl DirInode {
 
 const_assert!(size_of::<DirInode>() == 16);
 
-/// Hold the LDIR body's fixed-width fields in the image's order.
+/// The extended directory's body, in the image's order.
 ///
 /// The body is twenty-four bytes: four 4-byte values, two 2-byte values, then
 /// the 4-byte xattr id. With the shared 16-byte header the whole fixed part is
@@ -330,19 +394,19 @@ const_assert!(size_of::<DirInode>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LDirInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the directory data's byte count plus the three synthesized bytes.
+    /// The directory data's byte count plus the three synthesized bytes.
     stored_size_plus_dot_entries: u32,
-    /// Hold the directory metadata block's table-relative offset.
+    /// The directory metadata block's table-relative offset.
     directory_table_offset: u32,
-    /// Hold the parent directory's inode number.
+    /// The parent directory's inode number.
     parent_inode: u32,
-    /// Hold the number of index entries that follow the body.
+    /// The number of index entries that follow the body.
     index_count: u16,
-    /// Hold the directory data's offset inside the first metadata block.
+    /// The directory data's offset inside the first metadata block.
     in_block_offset: u16,
-    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -385,7 +449,7 @@ impl LDirInode {
         self.in_block_offset
     }
 
-    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -393,7 +457,7 @@ impl LDirInode {
 
 const_assert!(size_of::<LDirInode>() == 24);
 
-/// Hold the fixed part of a symbolic link's body, before its target bytes.
+/// The fixed part of a symbolic link's body, before its target bytes.
 ///
 /// The fixed part is eight bytes: the hard link count and the target's length.
 /// Those two values are shared by the basic link (type 3) and the extended link
@@ -402,9 +466,9 @@ const_assert!(size_of::<LDirInode>() == 24);
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct SymlinkInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the target's length in bytes.
+    /// The target's length in bytes.
     symlink_size: u32,
 }
 
@@ -430,15 +494,15 @@ impl SymlinkInode {
 
 const_assert!(size_of::<SymlinkInode>() == 8);
 
-/// Hold the fixed part of a block or character device's body.
+/// The fixed part of a block or character device's body.
 ///
 /// The fixed part is eight bytes: the hard link count and the encoded device number.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct DeviceInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the encoded device number.
+    /// The encoded device number.
     rdev: u32,
 }
 
@@ -464,17 +528,17 @@ impl DeviceInode {
 
 const_assert!(size_of::<DeviceInode>() == 8);
 
-/// Hold the fixed part of an extended block or character device's body.
+/// The fixed part of an extended block or character device's body.
 ///
 /// The fixed part is twelve bytes: the device's two fields and the xattr id.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LDeviceInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the encoded device number.
+    /// The encoded device number.
     rdev: u32,
-    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -497,7 +561,7 @@ impl LDeviceInode {
         self.rdev
     }
 
-    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -505,14 +569,14 @@ impl LDeviceInode {
 
 const_assert!(size_of::<LDeviceInode>() == 12);
 
-/// Hold the fixed part of a FIFO or socket's body.
+/// The fixed part of a FIFO or socket's body.
 ///
 /// The fixed part is four bytes: the hard link count. Both kinds keep a zero
 /// device number, so the image states none.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct IpcInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
 }
 
@@ -533,15 +597,15 @@ impl IpcInode {
 
 const_assert!(size_of::<IpcInode>() == 4);
 
-/// Hold the fixed part of an extended FIFO or socket's body.
+/// The fixed part of an extended FIFO or socket's body.
 ///
 /// The fixed part is eight bytes: the hard link count and the xattr id.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LIpcInode {
-    /// Hold the hard link count the image states.
+    /// The hard link count the image states.
     nlink: u32,
-    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -559,7 +623,7 @@ impl LIpcInode {
         self.nlink
     }
 
-    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
+    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
