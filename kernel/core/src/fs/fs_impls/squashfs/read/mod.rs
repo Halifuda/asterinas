@@ -19,7 +19,6 @@
 //! | `metadata` | Metadata refs and reads that cross block boundaries |
 //! | `metadata_cache` | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
 //! | `xattr` | Walking one inode's attribute group for a listing or a value |
-//! | `xattr_id` | The xattr id table that names an inode's group of attributes |
 
 #![short_vis_path::add(squashfs)]
 
@@ -35,4 +34,3 @@ pub(in squashfs) mod meta_index;
 pub(in squashfs) mod metadata;
 pub(in squashfs) mod metadata_cache;
 pub(in squashfs) mod xattr;
-pub(in squashfs) mod xattr_id;

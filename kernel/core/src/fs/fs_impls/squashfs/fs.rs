@@ -30,7 +30,7 @@ use super::{
         meta_index::MetaIndex,
         metadata::{MetadataReader, MetadataRef},
         metadata_cache::MetadataCache,
-        xattr_id::XattrIdTable,
+        xattr::XattrIdTable,
     },
 };
 use crate::{
