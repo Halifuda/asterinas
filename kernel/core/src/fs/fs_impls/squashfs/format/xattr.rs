@@ -13,7 +13,7 @@
 
 use ostd::const_assert;
 
-use super::{assert_tiles, superblock::ImageOffset, table_ref::TableRef};
+use super::{superblock::ImageOffset, table_ref::TableRef};
 use crate::prelude::Pod;
 
 const XATTR_PREFIX_MASK: u16 = 0x00ff;
@@ -83,52 +83,35 @@ impl XattrIdTableHeader {
 
 const_assert!(size_of::<XattrIdTableHeader>() == 16);
 
-#[derive(Clone, Copy, Debug)]
+/// One 16-byte xattr id-table entry: the reference to the attributes' data area,
+/// their count, and the bytes that area occupies.
+///
+/// The bytes are the format's own, so `size_of::<XattrIdEntry>()` is the record's
+/// width and the type can be read straight out of the image; the reference is the
+/// shared eight-byte one, [`XattrRef`].
+///
+/// # Invariants
+///
+/// A value returned by [`XattrIdEntry::decode`] was decoded from exactly its 16
+/// image bytes. The reference's own invariant is [`XattrRef`]'s.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrIdEntry {
     xattr: XattrRef,
     entry_count: u32,
     stored_xattr_len: u32,
 }
 
-impl XattrIdEntry {
-    pub(in squashfs) const SIZE: usize = 16;
+const_assert!(size_of::<XattrIdEntry>() == 16);
 
-    /// Start the reference at the entry's first byte.
-    const XATTR_POS: usize = 0;
-    /// Give the reference its eight bytes.
-    const XATTR_WIDTH: usize = XattrRef::SIZE;
-    /// Start the entry count right after the reference.
-    const ENTRY_COUNT_POS: usize = 8;
-    /// Give the entry count four bytes.
-    const ENTRY_COUNT_WIDTH: usize = 4;
-    /// Start the stored byte count right after the entry count.
-    const STORED_XATTR_LEN_POS: usize = 12;
-    /// Give the stored byte count four bytes.
-    const STORED_XATTR_LEN_WIDTH: usize = 4;
+impl XattrIdEntry {
+    pub(in squashfs) const SIZE: usize = size_of::<Self>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
-
-        let xattr = XattrRef::decode(&bytes[Self::XATTR_POS..Self::XATTR_POS + Self::XATTR_WIDTH])?;
-        let entry_count = u32::from_le_bytes(
-            bytes[Self::ENTRY_COUNT_POS..Self::ENTRY_COUNT_POS + Self::ENTRY_COUNT_WIDTH]
-                .try_into()
-                .expect("the entry count is four bytes"),
-        );
-        let stored_xattr_len = u32::from_le_bytes(
-            bytes[Self::STORED_XATTR_LEN_POS
-                ..Self::STORED_XATTR_LEN_POS + Self::STORED_XATTR_LEN_WIDTH]
-                .try_into()
-                .expect("the stored length is four bytes"),
-        );
-
-        Some(Self {
-            xattr,
-            entry_count,
-            stored_xattr_len,
-        })
+        Some(Self::from_bytes(bytes))
     }
 
     pub(in squashfs) fn xattr(&self) -> XattrRef {
@@ -143,20 +126,6 @@ impl XattrIdEntry {
         self.stored_xattr_len
     }
 }
-
-// Tiling: the entry's fields start where the previous one ends and fill the sixteen bytes.
-assert_tiles!(
-    XattrIdEntry,
-    (XattrIdEntry::XATTR_POS, XattrIdEntry::XATTR_WIDTH),
-    (
-        XattrIdEntry::ENTRY_COUNT_POS,
-        XattrIdEntry::ENTRY_COUNT_WIDTH
-    ),
-    (
-        XattrIdEntry::STORED_XATTR_LEN_POS,
-        XattrIdEntry::STORED_XATTR_LEN_WIDTH
-    ),
-);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -225,3 +194,26 @@ impl XattrValueHeader {
 }
 
 const_assert!(size_of::<XattrValueHeader>() == 4);
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn xattr_id_entry_tiles_its_sixteen_bytes() {
+        let mut bytes = [0u8; 16];
+        // The reference: table offset 0x0abc, in-block offset 9.
+        bytes[0x00..0x08].copy_from_slice(&0x0000_0000_0abc_0009u64.to_le_bytes());
+        bytes[0x08..0x0c].copy_from_slice(&5u32.to_le_bytes()); // entry count
+        bytes[0x0c..0x10].copy_from_slice(&0x0000_0100u32.to_le_bytes()); // stored bytes
+
+        let entry = XattrIdEntry::decode(&bytes).expect("the image is a valid xattr id entry");
+        assert_eq!(entry.xattr().xattr_table_offset(), 0x0abc);
+        assert_eq!(entry.xattr().in_block_offset(), 9);
+        assert_eq!(entry.entry_count(), 5);
+        assert_eq!(entry.stored_xattr_len(), 0x100);
+        assert_eq!(size_of::<XattrIdEntry>(), 16);
+    }
+}

@@ -28,23 +28,3 @@ pub(in squashfs) mod inode;
 pub(in squashfs) mod superblock;
 pub(in squashfs) mod table_ref;
 pub(in squashfs) mod xattr;
-
-/// Assert that the fields of a record tile it without a gap or an overlap.
-///
-/// Fields are given as `(position, width)` pairs in record order. The first starts at
-/// byte zero, each later one starts where the previous ends, and the last ends at
-/// `<Record>::SIZE`. A broken layout fails to compile, naming the constants that disagree.
-macro_rules! assert_tiles {
-    ($record:ty, $(($pos:expr, $width:expr)),+ $(,)?) => {
-        assert_tiles!(@walk $record, 0, $(($pos, $width)),+);
-    };
-    (@walk $record:ty, $end:expr, ($pos:expr, $width:expr) $(, ($rest_pos:expr, $rest_width:expr))* $(,)?) => {
-        ostd::const_assert!($end == $pos);
-        assert_tiles!(@walk $record, $pos + $width $(, ($rest_pos, $rest_width))*);
-    };
-    (@walk $record:ty, $end:expr $(,)?) => {
-        ostd::const_assert!($end == <$record>::SIZE);
-    };
-}
-
-pub(in squashfs) use assert_tiles;

@@ -11,58 +11,50 @@
 
 #![short_vis_path::add(squashfs)]
 
-use super::{assert_tiles, block::SizeWord, superblock::ImageOffset};
+use ostd::const_assert;
 
-/// Describe one fragment block as the image states it.
+use super::{block::SizeWord, superblock::ImageOffset};
+use crate::prelude::Pod;
+
+/// One 16-byte fragment-table entry: where the fragment block starts, its size
+/// word, and four bytes the format reserves.
 ///
-/// The position is absolute in the image, and the size word is already split into
-/// the stored byte count and the compression flag.
-#[derive(Clone, Copy, Debug)]
+/// The bytes are the format's own, so `size_of::<FragmentEntry>()` is the record's
+/// width and the type can be read straight out of the image. The stored length and
+/// the compression flag are not fields: they are the two halves of the size word,
+/// split by [`SizeWord`].
+///
+/// # Invariants
+///
+/// A value returned by [`FragmentEntry::decode`] holds a size word whose reserved
+/// bits are clear and whose stored length is non-zero. A value built by
+/// `Pod::from_bytes` holds neither guarantee.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct FragmentEntry {
-    /// Hold the absolute image position of the fragment block.
     block_start: ImageOffset,
-    /// Hold the number of bytes the fragment block occupies on the image.
-    stored_len: usize,
-    /// Say whether the stored bytes of the fragment block are uncompressed.
-    is_uncompressed: bool,
+    size_word: u32,
+    unused: u32,
 }
+
+const_assert!(size_of::<FragmentEntry>() == 16);
 
 impl FragmentEntry {
     /// State the width of one fragment entry on the image.
-    pub(in squashfs) const SIZE: usize = 16;
-
-    const BLOCK_START_POS: usize = 0x00;
-    const BLOCK_START_WIDTH: usize = 8;
-    const SIZE_WORD_POS: usize = 0x08;
-    const SIZE_WORD_WIDTH: usize = 4;
-    const UNUSED_POS: usize = 0x0c;
-    const UNUSED_WIDTH: usize = 4;
+    pub(in squashfs) const SIZE: usize = size_of::<Self>();
 
     /// Read one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
-        let block_start = u64::from_le_bytes(
-            bytes[Self::BLOCK_START_POS..Self::BLOCK_START_POS + Self::BLOCK_START_WIDTH]
-                .try_into()
-                .expect("the block position width is checked"),
-        );
-        let word = u32::from_le_bytes(
-            bytes[Self::SIZE_WORD_POS..Self::SIZE_WORD_POS + Self::SIZE_WORD_WIDTH]
-                .try_into()
-                .expect("the size word width is checked"),
-        );
-        let size = SizeWord::decode(word)?;
+        let record = Self::from_bytes(bytes);
+        let size = SizeWord::decode(record.size_word)?;
         // Zero stored bytes names no fragment block: a fragment entry has no sparse form.
         if size.stored_len() == 0 {
             return None;
         }
-        Some(Self {
-            block_start,
-            stored_len: size.stored_len(),
-            is_uncompressed: size.is_uncompressed(),
-        })
+        Some(record)
     }
 
     /// Return the fragment block's absolute image position.
@@ -72,25 +64,19 @@ impl FragmentEntry {
 
     /// Return the number of bytes the fragment block occupies on the image.
     pub(in squashfs) fn stored_len(&self) -> usize {
-        self.stored_len
+        self.size().stored_len()
     }
 
     /// Return whether the fragment block is stored uncompressed.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
-        self.is_uncompressed
+        self.size().is_uncompressed()
+    }
+
+    /// Decode the size word the record was validated with.
+    fn size(&self) -> SizeWord {
+        SizeWord::decode(self.size_word).expect("decode checked the fragment's size word")
     }
 }
-
-// Tiling: the constants start where the previous one ends and fill the record exactly.
-assert_tiles!(
-    FragmentEntry,
-    (
-        FragmentEntry::BLOCK_START_POS,
-        FragmentEntry::BLOCK_START_WIDTH
-    ),
-    (FragmentEntry::SIZE_WORD_POS, FragmentEntry::SIZE_WORD_WIDTH),
-    (FragmentEntry::UNUSED_POS, FragmentEntry::UNUSED_WIDTH),
-);
 
 /// Name one metadata block of the fragment table.
 ///
@@ -119,5 +105,27 @@ impl FragmentIndexEntry {
     /// Return the metadata block's absolute image position.
     pub(in squashfs) fn block_position(&self) -> ImageOffset {
         self.block_position
+    }
+}
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn fragment_entry_tiles_its_sixteen_bytes() {
+        let mut bytes = [0u8; 16];
+        bytes[0x00..0x08].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+        // stored length 7, uncompressed.
+        bytes[0x08..0x0c].copy_from_slice(&(7u32 | (1 << 24)).to_le_bytes());
+        bytes[0x0c..0x10].copy_from_slice(&0xdead_beefu32.to_le_bytes()); // reserved, must be ignored
+
+        let entry = FragmentEntry::decode(&bytes).expect("the image is a valid fragment entry");
+        assert_eq!(entry.block_start(), 0x1122_3344_5566_7788);
+        assert_eq!(entry.stored_len(), 7);
+        assert!(entry.is_uncompressed());
+        assert_eq!(size_of::<FragmentEntry>(), 16);
     }
 }
