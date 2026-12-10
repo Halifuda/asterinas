@@ -88,12 +88,6 @@ impl InodeKind {
 pub(in squashfs) struct InodeRef(TableRef);
 
 impl InodeRef {
-    pub(in squashfs) const SIZE: usize = TableRef::SIZE;
-
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Some(Self(TableRef::decode(bytes)?))
-    }
-
     pub(in squashfs) fn from_parts(inode_table_offset: u64, in_block_offset: u16) -> Option<Self> {
         TableRef::from_parts(inode_table_offset, in_block_offset).map(Self)
     }

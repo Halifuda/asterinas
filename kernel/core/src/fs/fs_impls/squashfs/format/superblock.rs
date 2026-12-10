@@ -10,33 +10,41 @@
 
 #![short_vis_path::add(squashfs)]
 
-use ostd::mm::PAGE_SIZE;
+use ostd::{const_assert, mm::PAGE_SIZE};
 
-use super::{assert_tiles, block::METADATA_BLOCK_SIZE, inode::InodeRef};
+use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
+use crate::prelude::Pod;
 
 pub(in squashfs) type ImageOffset = u64;
 
 pub(in squashfs) const NO_TABLE_START: ImageOffset = ImageOffset::MAX;
 
-#[derive(Clone, Copy, Debug)]
+/// The 96-byte superblock record of a Squashfs 4.0 image.
+///
+/// The fields are laid out in the order and at the widths of the format's
+/// `struct squashfs_super_block`, so `size_of::<SuperBlock>()` is the record's
+/// width and the type can be read straight out of the image bytes.
+///
+/// # Invariants
+///
+/// A value returned by [`SuperBlock::decode`] has passed the magic, version,
+/// block-size, table-order, and root-inode checks. A value built by
+/// `Pod::from_bytes` has not; the type cannot tell the two apart, so readers must
+/// only obtain one through `decode`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct SuperBlock {
+    magic: u32,
     inodes: u32,
-    /// Decode for the layout only; the record tiles through this field.
-    #[expect(
-        dead_code,
-        reason = "decoded to tile the 96-byte record; not read by this driver"
-    )]
     mkfs_time: u32,
     block_size: u32,
     fragments: u32,
     compression: u16,
-    /// Decode for the layout only; the record tiles through this field.
-    #[expect(
-        dead_code,
-        reason = "decoded to tile the 96-byte record; not read by this driver"
-    )]
+    block_log: u16,
     flags: u16,
     no_ids: u16,
+    major: u16,
+    minor: u16,
     root_inode: InodeRef,
     stored_bytes: u64,
     id_table_start: ImageOffset,
@@ -47,8 +55,11 @@ pub(in squashfs) struct SuperBlock {
     lookup_table_start: ImageOffset,
 }
 
+const_assert!(size_of::<SuperBlock>() == 96);
+
 impl SuperBlock {
-    pub(in squashfs) const SIZE: usize = 96;
+    /// State the width of the superblock on the image.
+    pub(in squashfs) const SIZE: usize = size_of::<Self>();
 
     pub(in squashfs) const MAGIC: u32 = 0x7371_7368;
 
@@ -67,163 +78,63 @@ impl SuperBlock {
     /// Name the high bit a stored length must leave clear.
     const STORED_BYTES_HIGH_BIT: u64 = 1 << 63;
 
-    // The fields below tile the record in order; the const block after decode asserts it.
-    pub(in squashfs) const MAGIC_POS: usize = 0x00;
-    const MAGIC_WIDTH: usize = 4;
-    pub(in squashfs) const INODES_POS: usize = 0x04;
-    const INODES_WIDTH: usize = 4;
-    pub(in squashfs) const MKFS_TIME_POS: usize = 0x08;
-    const MKFS_TIME_WIDTH: usize = 4;
-    pub(in squashfs) const BLOCK_SIZE_POS: usize = 0x0C;
-    const BLOCK_SIZE_WIDTH: usize = 4;
-    pub(in squashfs) const FRAGMENTS_POS: usize = 0x10;
-    const FRAGMENTS_WIDTH: usize = 4;
-    pub(in squashfs) const COMPRESSION_POS: usize = 0x14;
-    const COMPRESSION_WIDTH: usize = 2;
-    pub(in squashfs) const BLOCK_LOG_POS: usize = 0x16;
-    const BLOCK_LOG_WIDTH: usize = 2;
-    pub(in squashfs) const FLAGS_POS: usize = 0x18;
-    const FLAGS_WIDTH: usize = 2;
-    pub(in squashfs) const NO_IDS_POS: usize = 0x1A;
-    const NO_IDS_WIDTH: usize = 2;
-    pub(in squashfs) const MAJOR_POS: usize = 0x1C;
-    const MAJOR_WIDTH: usize = 2;
-    pub(in squashfs) const MINOR_POS: usize = 0x1E;
-    const MINOR_WIDTH: usize = 2;
-    pub(in squashfs) const ROOT_INODE_POS: usize = 0x20;
-    const ROOT_INODE_WIDTH: usize = InodeRef::SIZE;
-    pub(in squashfs) const STORED_BYTES_POS: usize = 0x28;
-    const STORED_BYTES_WIDTH: usize = 8;
-    pub(in squashfs) const ID_TABLE_START_POS: usize = 0x30;
-    const ID_TABLE_START_WIDTH: usize = 8;
-    pub(in squashfs) const XATTR_ID_TABLE_START_POS: usize = 0x38;
-    const XATTR_ID_TABLE_START_WIDTH: usize = 8;
-    pub(in squashfs) const INODE_TABLE_START_POS: usize = 0x40;
-    const INODE_TABLE_START_WIDTH: usize = 8;
-    pub(in squashfs) const DIRECTORY_TABLE_START_POS: usize = 0x48;
-    const DIRECTORY_TABLE_START_WIDTH: usize = 8;
-    pub(in squashfs) const FRAGMENT_TABLE_START_POS: usize = 0x50;
-    const FRAGMENT_TABLE_START_WIDTH: usize = 8;
-    pub(in squashfs) const LOOKUP_TABLE_START_POS: usize = 0x58;
-    const LOOKUP_TABLE_START_WIDTH: usize = 8;
-
-    /// Read a two-byte little-endian field at `pos`.
-    fn read_u16(bytes: &[u8], pos: usize) -> u16 {
-        u16::from_le_bytes(
-            bytes[pos..pos + 2]
-                .try_into()
-                .expect("the length is checked"),
-        )
-    }
-
-    /// Read a four-byte little-endian field at `pos`.
-    fn read_u32(bytes: &[u8], pos: usize) -> u32 {
-        u32::from_le_bytes(
-            bytes[pos..pos + 4]
-                .try_into()
-                .expect("the length is checked"),
-        )
-    }
-
-    /// Read an eight-byte little-endian field at `pos`.
-    fn read_u64(bytes: &[u8], pos: usize) -> u64 {
-        u64::from_le_bytes(
-            bytes[pos..pos + 8]
-                .try_into()
-                .expect("the length is checked"),
-        )
-    }
-
+    /// Read the superblock from exactly its 96 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
 
-        let magic = Self::read_u32(bytes, Self::MAGIC_POS);
-        if magic != Self::MAGIC {
+        let record = Self::from_bytes(bytes);
+        if record.magic != Self::MAGIC
+            || record.major != Self::VERSION_MAJOR
+            || record.minor != Self::VERSION_MINOR
+        {
             return None;
         }
 
-        let major = Self::read_u16(bytes, Self::MAJOR_POS);
-        let minor = Self::read_u16(bytes, Self::MINOR_POS);
-        if major != Self::VERSION_MAJOR || minor != Self::VERSION_MINOR {
+        if record.block_size > Self::BLOCK_SIZE_MAX {
+            return None;
+        }
+        if record.block_log > Self::BLOCK_LOG_MAX {
+            return None;
+        }
+        if record.block_size != 1 << record.block_log {
+            return None;
+        }
+        if record.block_size < PAGE_SIZE as u32 {
             return None;
         }
 
-        let block_size = Self::read_u32(bytes, Self::BLOCK_SIZE_POS);
-        let block_log = Self::read_u16(bytes, Self::BLOCK_LOG_POS);
-        if block_size > Self::BLOCK_SIZE_MAX {
-            return None;
-        }
-        if block_log > Self::BLOCK_LOG_MAX {
-            return None;
-        }
-        if block_size != 1 << block_log {
-            return None;
-        }
-        if block_size < PAGE_SIZE as u32 {
+        if record.no_ids == 0 {
             return None;
         }
 
-        let no_ids = Self::read_u16(bytes, Self::NO_IDS_POS);
-        if no_ids == 0 {
+        if record.stored_bytes & Self::STORED_BYTES_HIGH_BIT != 0 {
             return None;
         }
 
-        let stored_bytes = Self::read_u64(bytes, Self::STORED_BYTES_POS);
-        if stored_bytes & Self::STORED_BYTES_HIGH_BIT != 0 {
+        if usize::from(record.root_inode.in_block_offset()) > METADATA_BLOCK_SIZE {
             return None;
         }
 
-        let root_inode = InodeRef::decode(
-            &bytes[Self::ROOT_INODE_POS..Self::ROOT_INODE_POS + Self::ROOT_INODE_WIDTH],
-        )?;
-        if usize::from(root_inode.in_block_offset()) > METADATA_BLOCK_SIZE {
+        if record.inode_table_start >= record.directory_table_start {
             return None;
         }
-
-        let inode_table_start = Self::read_u64(bytes, Self::INODE_TABLE_START_POS);
-        let directory_table_start = Self::read_u64(bytes, Self::DIRECTORY_TABLE_START_POS);
-        if inode_table_start >= directory_table_start {
-            return None;
-        }
-
-        let fragments = Self::read_u32(bytes, Self::FRAGMENTS_POS);
-        let fragment_table_start = Self::read_u64(bytes, Self::FRAGMENT_TABLE_START_POS);
-        let lookup_table_start = Self::read_u64(bytes, Self::LOOKUP_TABLE_START_POS);
-        let id_table_start = Self::read_u64(bytes, Self::ID_TABLE_START_POS);
-        let xattr_id_table_start = Self::read_u64(bytes, Self::XATTR_ID_TABLE_START_POS);
 
         // A fragment table start means something only when the fragment count is nonzero.
-        let mut next_table = stored_bytes;
-        if fragments != 0 {
-            next_table = next_table.min(fragment_table_start);
+        let mut next_table = record.stored_bytes;
+        if record.fragments != 0 {
+            next_table = next_table.min(record.fragment_table_start);
         }
         next_table = next_table
-            .min(lookup_table_start)
-            .min(id_table_start)
-            .min(xattr_id_table_start);
-        if directory_table_start > next_table {
+            .min(record.lookup_table_start)
+            .min(record.id_table_start)
+            .min(record.xattr_id_table_start);
+        if record.directory_table_start > next_table {
             return None;
         }
 
-        Some(Self {
-            inodes: Self::read_u32(bytes, Self::INODES_POS),
-            mkfs_time: Self::read_u32(bytes, Self::MKFS_TIME_POS),
-            block_size,
-            fragments,
-            compression: Self::read_u16(bytes, Self::COMPRESSION_POS),
-            flags: Self::read_u16(bytes, Self::FLAGS_POS),
-            no_ids,
-            root_inode,
-            stored_bytes,
-            id_table_start,
-            xattr_id_table_start,
-            inode_table_start,
-            directory_table_start,
-            fragment_table_start,
-            lookup_table_start,
-        })
+        Some(record)
     }
 
     pub(in squashfs) fn inodes(&self) -> u32 {
@@ -279,44 +190,63 @@ impl SuperBlock {
     }
 }
 
-// Tiling: the fields start where the previous one ends and fill the record exactly.
-assert_tiles!(
-    SuperBlock,
-    (SuperBlock::MAGIC_POS, SuperBlock::MAGIC_WIDTH),
-    (SuperBlock::INODES_POS, SuperBlock::INODES_WIDTH),
-    (SuperBlock::MKFS_TIME_POS, SuperBlock::MKFS_TIME_WIDTH),
-    (SuperBlock::BLOCK_SIZE_POS, SuperBlock::BLOCK_SIZE_WIDTH),
-    (SuperBlock::FRAGMENTS_POS, SuperBlock::FRAGMENTS_WIDTH),
-    (SuperBlock::COMPRESSION_POS, SuperBlock::COMPRESSION_WIDTH),
-    (SuperBlock::BLOCK_LOG_POS, SuperBlock::BLOCK_LOG_WIDTH),
-    (SuperBlock::FLAGS_POS, SuperBlock::FLAGS_WIDTH),
-    (SuperBlock::NO_IDS_POS, SuperBlock::NO_IDS_WIDTH),
-    (SuperBlock::MAJOR_POS, SuperBlock::MAJOR_WIDTH),
-    (SuperBlock::MINOR_POS, SuperBlock::MINOR_WIDTH),
-    (SuperBlock::ROOT_INODE_POS, SuperBlock::ROOT_INODE_WIDTH),
-    (SuperBlock::STORED_BYTES_POS, SuperBlock::STORED_BYTES_WIDTH),
-    (
-        SuperBlock::ID_TABLE_START_POS,
-        SuperBlock::ID_TABLE_START_WIDTH
-    ),
-    (
-        SuperBlock::XATTR_ID_TABLE_START_POS,
-        SuperBlock::XATTR_ID_TABLE_START_WIDTH
-    ),
-    (
-        SuperBlock::INODE_TABLE_START_POS,
-        SuperBlock::INODE_TABLE_START_WIDTH
-    ),
-    (
-        SuperBlock::DIRECTORY_TABLE_START_POS,
-        SuperBlock::DIRECTORY_TABLE_START_WIDTH
-    ),
-    (
-        SuperBlock::FRAGMENT_TABLE_START_POS,
-        SuperBlock::FRAGMENT_TABLE_START_WIDTH
-    ),
-    (
-        SuperBlock::LOOKUP_TABLE_START_POS,
-        SuperBlock::LOOKUP_TABLE_START_WIDTH
-    ),
-);
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    /// Sentinel per field, at the offsets `squashfs_fs.h` gives the record.
+    ///
+    /// The values are distinct within each width, so swapping two fields of the
+    /// same width changes what a getter returns even though `size_of` does not
+    /// change. The values also satisfy every check `decode` makes: block size
+    /// 8192 with log 13, non-zero id count, clear high bit, inode table before the
+    /// directory table, and a directory table before every other table start.
+    fn superblock_image() -> [u8; 96] {
+        let mut bytes = [0u8; 96];
+        bytes[0x00..0x04].copy_from_slice(&SuperBlock::MAGIC.to_le_bytes());
+        bytes[0x04..0x08].copy_from_slice(&0x0000_00a1u32.to_le_bytes()); // inodes
+        bytes[0x08..0x0c].copy_from_slice(&0x0000_00b2u32.to_le_bytes()); // mkfs_time
+        bytes[0x0c..0x10].copy_from_slice(&0x0000_2000u32.to_le_bytes()); // block_size 8192
+        bytes[0x10..0x14].copy_from_slice(&0x0000_00f3u32.to_le_bytes()); // fragments
+        bytes[0x14..0x16].copy_from_slice(&0x0003u16.to_le_bytes()); // compression
+        bytes[0x16..0x18].copy_from_slice(&13u16.to_le_bytes()); // block_log
+        bytes[0x18..0x1a].copy_from_slice(&0x0000u16.to_le_bytes()); // flags
+        bytes[0x1a..0x1c].copy_from_slice(&0x0000_00c9u16.to_le_bytes()); // no_ids
+        bytes[0x1c..0x1e].copy_from_slice(&SuperBlock::VERSION_MAJOR.to_le_bytes());
+        bytes[0x1e..0x20].copy_from_slice(&SuperBlock::VERSION_MINOR.to_le_bytes());
+        // root_inode: table offset 0x1234, in-block offset 7.
+        bytes[0x20..0x28].copy_from_slice(&0x0000_0000_1234_0007u64.to_le_bytes());
+        bytes[0x28..0x30].copy_from_slice(&0x7fff_ffff_ffff_ffffu64.to_le_bytes()); // stored_bytes
+        bytes[0x30..0x38].copy_from_slice(&0x0000_0000_0000_0e00u64.to_le_bytes()); // id_table_start
+        bytes[0x38..0x40].copy_from_slice(&0x0000_0000_0000_0d00u64.to_le_bytes()); // xattr_id_table_start
+        bytes[0x40..0x48].copy_from_slice(&0x0000_0000_0000_0100u64.to_le_bytes()); // inode_table_start
+        bytes[0x48..0x50].copy_from_slice(&0x0000_0000_0000_0200u64.to_le_bytes()); // directory_table_start
+        bytes[0x50..0x58].copy_from_slice(&0x0000_0000_0000_0f00u64.to_le_bytes()); // fragment_table_start
+        bytes[0x58..0x60].copy_from_slice(&0x0000_0000_0000_0c00u64.to_le_bytes()); // lookup_table_start
+        bytes
+    }
+
+    #[ktest]
+    fn superblock_reads_back_every_field_it_exposes() {
+        let super_block =
+            SuperBlock::decode(&superblock_image()).expect("the image is a valid superblock");
+
+        assert_eq!(super_block.inodes(), 0x0000_00a1);
+        assert_eq!(super_block.block_size(), 8192);
+        assert_eq!(super_block.fragments(), 0x0000_00f3);
+        assert_eq!(super_block.compression_id(), 3);
+        assert_eq!(super_block.no_ids(), 0x0000_00c9);
+        assert_eq!(super_block.root_inode().inode_table_offset(), 0x1234);
+        assert_eq!(super_block.root_inode().in_block_offset(), 7);
+        assert_eq!(super_block.stored_bytes(), 0x7fff_ffff_ffff_ffff);
+        assert_eq!(super_block.inode_table_start(), 0x0100);
+        assert_eq!(super_block.directory_table_start(), 0x0200);
+        assert_eq!(super_block.fragment_table_start(), 0x0f00);
+        assert_eq!(super_block.id_table_start(), 0x0e00);
+        assert_eq!(super_block.xattr_id_table_start(), 0x0d00);
+        assert_eq!(super_block.lookup_table_start(), 0x0c00);
+        assert_eq!(size_of::<SuperBlock>(), 96);
+    }
+}
