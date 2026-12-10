@@ -212,16 +212,16 @@ pub(in squashfs) struct XattrGroup {
 }
 
 impl XattrGroup {
-    pub(in squashfs) fn entry_list_position(&self) -> MetadataRef {
+    fn entry_list_position(&self) -> MetadataRef {
         self.entry_list_position
     }
 
     /// Returns the xattr data area's absolute start.
-    pub(in squashfs) fn xattr_table_start(&self) -> ImageOffset {
+    fn xattr_table_start(&self) -> ImageOffset {
         self.xattr_table_start
     }
 
-    pub(in squashfs) fn entry_count(&self) -> u32 {
+    fn entry_count(&self) -> u32 {
         self.entry_count
     }
 

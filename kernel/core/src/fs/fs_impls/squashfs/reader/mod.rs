@@ -23,22 +23,21 @@ mod metadata;
 mod metadata_cache;
 mod tables;
 
-#[expect(unused_imports)]
 pub(in squashfs) use self::{
     data::{
-        block_list::{BlockListCursor, DataBlockDescriptor, DataBlockKind},
-        data_cache::{BlockHold, DataCache},
-        meta_index::{BlockListStart, MetaIndex, MetaIndexPosition},
+        block_list::{BlockListCursor, DataBlockKind},
+        data_cache::DataCache,
+        meta_index::{BlockListStart, MetaIndex},
     },
     decompress::{Decompressor, GZIP_COMPRESSION_ID},
     image::Image,
     metadata::{MetadataReader, MetadataRef},
     metadata_cache::MetadataCache,
     tables::{
-        dir::{DirCursor, DirEntry, DirWalkMode},
-        fragment::{FragmentBlockDescriptor, FragmentTable},
+        dir::{DirCursor, DirWalkMode},
+        fragment::FragmentTable,
         id::IdTable,
-        inode_record::{DirBody, FileBody, InodeBody, InodeRecord, SECTOR_SHIFT},
-        xattr::{XattrGroup, XattrGroupReader, XattrIdTable, XattrVisibility},
+        inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},
+        xattr::{XattrGroupReader, XattrIdTable, XattrVisibility},
     },
 };

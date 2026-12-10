@@ -26,7 +26,7 @@ use crate::prelude::*;
 const CACHED_BLOCK_LIMIT: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(in squashfs) struct BlockKey {
+pub(super) struct BlockKey {
     block_position: ImageOffset,
     expected_len: usize,
 }
@@ -145,7 +145,7 @@ impl DataCache {
         }
     }
 
-    pub(in squashfs) fn fetch(
+    pub(super) fn fetch(
         &self,
         image: &Image,
         decompressor: &Decompressor,
