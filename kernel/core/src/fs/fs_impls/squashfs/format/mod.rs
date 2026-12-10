@@ -21,6 +21,11 @@
 
 #![short_vis_path::add(squashfs)]
 
+// The image's records are little endian, and a `Pod` record's bytes are its fields, so
+// the host's byte order has to be the image's.
+#[cfg(not(target_endian = "little"))]
+compile_error!("Squashfs stores its records little endian; this target would misread them");
+
 pub(in squashfs) mod block;
 pub(in squashfs) mod dir;
 pub(in squashfs) mod fragment;
