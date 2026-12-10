@@ -17,7 +17,7 @@ use super::{
         dir::{
             DirEntryHeader, DirHeader, DirIndexEntryHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN,
         },
-        inode::{DirInode, InodeKind, InodeRef, LDirInode},
+        inode::{DirInode, InodeKind, InodeRef, LDirInode, MAX_DIR_ENTRY_TYPE},
     },
     decompress::Decompressor,
     image::Image,
@@ -25,9 +25,6 @@ use super::{
     metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
-
-/// Bound the entry types the directory table defines, zero meaning unknown.
-const MAX_ENTRY_TYPE: u16 = 7;
 
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
@@ -296,7 +293,7 @@ impl<'a> DirCursor<'a> {
             }
 
             let entry_type = entry_header.entry_type();
-            let kind = if entry_type > MAX_ENTRY_TYPE {
+            let kind = if entry_type > MAX_DIR_ENTRY_TYPE {
                 // Only a listing needs the entry's type; a lookup reads the name
                 // and the inode reference alone.
                 match self.mode {

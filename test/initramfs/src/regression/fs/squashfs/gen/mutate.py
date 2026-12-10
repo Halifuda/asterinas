@@ -17,7 +17,7 @@ MAGIC = 0x73717368
 BAD_MAGIC = 0x73717369
 INODE_TABLE_START_OFF = 64
 META_LEN_ZERO = 0x0000
-META_LEN_ZERO_OLD = 0x1481
+META_LEN_ZERO_OLD = 0x8114
 
 
 def _read(path):
@@ -48,7 +48,7 @@ def meta_len_zero(images_dir, base="base_noI_noD.sqfs"):
     """Writes seven_meta_len_zero.sqfs from base by zeroing inode block 0."""
     data = _read(os.path.join(images_dir, base))
     offset = struct.unpack_from("<Q", data, INODE_TABLE_START_OFF)[0]
-    current = struct.unpack_from(">H", data, offset)[0]
+    current = struct.unpack_from("<H", data, offset)[0]
     _require(current == META_LEN_ZERO_OLD,
              "meta_len_zero base has block header %#x" % current)
     struct.pack_into("<H", data, offset, META_LEN_ZERO)

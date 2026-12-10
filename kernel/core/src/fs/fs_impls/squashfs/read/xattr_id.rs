@@ -4,7 +4,8 @@
 //!
 //! An inode names its attributes by an index into this table. A 16-byte header states the
 //! xattr data area's position and the entry count, then an array of 8-byte absolute
-//! positions names the metadata blocks that hold the 16-byte id entries, 512 to a block.
+//! positions names the metadata blocks that hold the `XattrIdEntry::SIZE`-byte id entries,
+//! `METADATA_BLOCK_SIZE / XattrIdEntry::SIZE` to a block.
 //! A superblock position of `NO_TABLE_START` means no table. Loading checks the header and
 //! index against each other and the image's stored length before any entry is read.
 
@@ -56,16 +57,24 @@ impl XattrIdTable {
 
         // One index position per block of 16-byte id entries; the multiplication is 64-bit
         // so a large id count cannot wrap before the length is checked.
-        let id_bytes = u64::from(xattr_ids) * XattrIdEntry::SIZE as u64;
-        let block_count = id_bytes.div_ceil(METADATA_BLOCK_SIZE as u64);
-        let index_len = usize::try_from(block_count)
-            .expect("one index position per 8192 id bytes fits usize")
-            * XATTR_INDEX_ENTRY_SIZE;
+        let id_entry_size = u64::try_from(XattrIdEntry::SIZE)
+            .expect("an id entry's size in bytes fits the image's offset type");
+        let metadata_block_size = u64::try_from(METADATA_BLOCK_SIZE)
+            .expect("a metadata block's size in bytes fits the image's offset type");
+        let id_bytes = u64::from(xattr_ids) * id_entry_size;
+        let block_count = usize::try_from(id_bytes.div_ceil(metadata_block_size))
+            .expect("one index position per 8192 id bytes fits usize");
+        let index_len = block_count * XATTR_INDEX_ENTRY_SIZE;
 
         let index_start = table_start
-            .checked_add(XattrIdTableHeader::SIZE as u64)
+            .checked_add(
+                u64::try_from(XattrIdTableHeader::SIZE)
+                    .expect("the header's size in bytes fits the image's offset type"),
+            )
             .expect("the header read leaves the index inside the image");
-        if index_start.checked_add(index_len as u64) != Some(super_block.stored_bytes()) {
+        let index_len_u64 = u64::try_from(index_len)
+            .expect("the index length in bytes fits the image's offset type");
+        if index_start.checked_add(index_len_u64) != Some(super_block.stored_bytes()) {
             return_errno_with_message!(
                 Errno::EINVAL,
                 "the xattr id index does not reach the image's stored length"
@@ -75,7 +84,7 @@ impl XattrIdTable {
         let mut bytes = vec![0u8; index_len];
         image.read_exact_at(index_start, &mut bytes)?;
 
-        let mut index = Vec::with_capacity(block_count as usize);
+        let mut index = Vec::with_capacity(block_count);
         for entry in bytes.as_chunks::<XATTR_INDEX_ENTRY_SIZE>().0 {
             index.push(u64::from_le_bytes(*entry));
         }
@@ -89,7 +98,7 @@ impl XattrIdTable {
                 );
             }
             if let Some(previous) = previous
-                && (position <= previous || position - previous > METADATA_BLOCK_SIZE as u64 + 2)
+                && (position <= previous || position - previous > metadata_block_size + 2)
             {
                 return_errno_with_message!(
                     Errno::EINVAL,
@@ -102,7 +111,7 @@ impl XattrIdTable {
             .first()
             .expect("a table with id entries has at least one index position");
         if let Some(&last) = index.last()
-            && table_start - last > METADATA_BLOCK_SIZE as u64 + 2
+            && table_start - last > metadata_block_size + 2
         {
             return_errno_with_message!(
                 Errno::EINVAL,

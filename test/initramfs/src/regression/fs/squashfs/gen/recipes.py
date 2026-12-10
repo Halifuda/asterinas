@@ -25,11 +25,15 @@ MIXED = "mixed"
 FOUR_K = "four_k"
 ONE_M_PURE = "one_m_pure"
 MiB = 1024 * 1024
+GiB = 1024 * MiB
 BLOCK_4K = 4096
 BIGDIR_COUNT = 400
-MIXED_PATCHES = (13180, 13204)
-XATTR_INDEX_EMPTY = b"\xff\xff\xff\xff"
-XATTR_INDEX_OLD = b"\x01\x00\x00\x00"
+# Byte offsets of the xattr index field in the two patched inodes.
+MIXED_XATTR_INDEX_OFFSETS = (13180, 13204)
+# The xattr index field's two states: the value mksquashfs states during
+# construction and the no-attribute marker the checked-in image carries.
+XATTR_INDEX_SET = b"\x01\x00\x00\x00"
+XATTR_INDEX_NONE = b"\xff\xff\xff\xff"
 
 
 def _load(name, path):
@@ -140,7 +144,7 @@ def build_one_m_pure(tree):
     base = os.path.join(tree, ONE_M_PURE)
     os.makedirs(base, exist_ok=True)
     os.chmod(base, 0o755)
-    write_hole(os.path.join(base, "f_hole5g"), 5 * 1024 * MiB)
+    write_hole(os.path.join(base, "f_hole5g"), 5 * GiB)
     write_empty_pseudo(tree, ONE_M_PURE)
 
 
@@ -332,12 +336,12 @@ def _patch_xattr_indexes(images_dir):
     path = os.path.join(images_dir, "four_mixed.sqfs")
     with open(path, "rb") as handle:
         data = bytearray(handle.read())
-    for offset in MIXED_PATCHES:
+    for offset in MIXED_XATTR_INDEX_OFFSETS:
         current = bytes(data[offset:offset + 4])
-        if current != XATTR_INDEX_OLD:
+        if current != XATTR_INDEX_SET:
             raise SystemExit("four_mixed: bytes %s at %d, expected %s" %
-                             (current.hex(), offset, XATTR_INDEX_OLD.hex()))
-        data[offset:offset + 4] = XATTR_INDEX_EMPTY
+                             (current.hex(), offset, XATTR_INDEX_SET.hex()))
+        data[offset:offset + 4] = XATTR_INDEX_NONE
     with open(path, "wb") as handle:
         handle.write(data)
 

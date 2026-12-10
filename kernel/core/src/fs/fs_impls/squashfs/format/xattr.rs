@@ -144,8 +144,8 @@ impl XattrIdEntry {
         })
     }
 
-    pub(in squashfs) fn xattr(&self) -> &XattrRef {
-        &self.xattr
+    pub(in squashfs) fn xattr(&self) -> XattrRef {
+        self.xattr
     }
 
     pub(in squashfs) fn entry_count(&self) -> u32 {

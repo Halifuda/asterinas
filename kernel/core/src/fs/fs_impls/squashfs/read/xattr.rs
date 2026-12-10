@@ -199,7 +199,7 @@ impl<'a> XattrGroupReader<'a> {
                 let reference =
                     XattrRef::decode(&reference_bytes).expect("the reference is eight bytes");
                 let position =
-                    MetadataRef::from_xattr_ref(&reference, self.group.xattr_table_start())
+                    MetadataRef::from_xattr_ref(reference, self.group.xattr_table_start())
                         .ok_or_else(|| {
                             Error::with_message(
                                 Errno::EIO,

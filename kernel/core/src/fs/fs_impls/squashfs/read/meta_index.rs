@@ -692,29 +692,57 @@ mod tests {
         // The superblock names the inode table at the block list's first metadata block,
         // and the directory table right after the list's two metadata blocks.
         let mut superblock = [0u8; SuperBlock::SIZE];
-        write_u32(&mut superblock, 0x00, SuperBlock::MAGIC);
-        write_u32(&mut superblock, 0x04, 1);
-        write_u32(&mut superblock, 0x08, 0);
-        write_u32(&mut superblock, 0x0C, IMAGE_BLOCK_SIZE as u32);
-        write_u32(&mut superblock, 0x10, 0);
-        write_u16(&mut superblock, 0x14, GZIP_COMPRESSION_ID);
+        write_u32(&mut superblock, SuperBlock::MAGIC_POS, SuperBlock::MAGIC);
+        write_u32(&mut superblock, SuperBlock::INODES_POS, 1);
+        write_u32(&mut superblock, SuperBlock::MKFS_TIME_POS, 0);
+        write_u32(
+            &mut superblock,
+            SuperBlock::BLOCK_SIZE_POS,
+            IMAGE_BLOCK_SIZE as u32,
+        );
+        write_u32(&mut superblock, SuperBlock::FRAGMENTS_POS, 0);
         write_u16(
             &mut superblock,
-            0x16,
+            SuperBlock::COMPRESSION_POS,
+            GZIP_COMPRESSION_ID,
+        );
+        write_u16(
+            &mut superblock,
+            SuperBlock::BLOCK_LOG_POS,
             (IMAGE_BLOCK_SIZE as u32).trailing_zeros() as u16,
         );
-        write_u16(&mut superblock, 0x18, 0);
-        write_u16(&mut superblock, 0x1A, 1);
-        write_u16(&mut superblock, 0x1C, 4);
-        write_u16(&mut superblock, 0x1E, 0);
-        write_u64(&mut superblock, 0x20, 0);
-        write_u64(&mut superblock, 0x28, stored_bytes);
-        write_u64(&mut superblock, 0x30, u64::MAX);
-        write_u64(&mut superblock, 0x38, u64::MAX);
-        write_u64(&mut superblock, 0x40, inode_table_start);
-        write_u64(&mut superblock, 0x48, data_block_start);
-        write_u64(&mut superblock, 0x50, u64::MAX);
-        write_u64(&mut superblock, 0x58, u64::MAX);
+        write_u16(&mut superblock, SuperBlock::FLAGS_POS, 0);
+        write_u16(&mut superblock, SuperBlock::NO_IDS_POS, 1);
+        write_u16(&mut superblock, SuperBlock::MAJOR_POS, 4);
+        write_u16(&mut superblock, SuperBlock::MINOR_POS, 0);
+        write_u64(&mut superblock, SuperBlock::ROOT_INODE_POS, 0);
+        write_u64(&mut superblock, SuperBlock::STORED_BYTES_POS, stored_bytes);
+        write_u64(&mut superblock, SuperBlock::ID_TABLE_START_POS, u64::MAX);
+        write_u64(
+            &mut superblock,
+            SuperBlock::XATTR_ID_TABLE_START_POS,
+            u64::MAX,
+        );
+        write_u64(
+            &mut superblock,
+            SuperBlock::INODE_TABLE_START_POS,
+            inode_table_start,
+        );
+        write_u64(
+            &mut superblock,
+            SuperBlock::DIRECTORY_TABLE_START_POS,
+            data_block_start,
+        );
+        write_u64(
+            &mut superblock,
+            SuperBlock::FRAGMENT_TABLE_START_POS,
+            u64::MAX,
+        );
+        write_u64(
+            &mut superblock,
+            SuperBlock::LOOKUP_TABLE_START_POS,
+            u64::MAX,
+        );
 
         let mut bytes = vec![0u8; stored_bytes as usize];
         bytes[..SuperBlock::SIZE].copy_from_slice(&superblock);

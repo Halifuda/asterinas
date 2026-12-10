@@ -117,6 +117,7 @@ def main():
     module = load_recipe_module()
     recipes = module.IMAGES
     names = list(recipes)
+    epoch = str(module.EPOCH)
 
     out = os.path.abspath(args.out)
     reject_source_path(out)
@@ -148,8 +149,8 @@ def main():
             options = spec
         target = os.path.join(stage, name)
         command = [tool, build_src, target, "-noappend", "-all-root",
-                   "-processors", "1", "-mkfs-time", "1700000000",
-                   "-all-time", "1700000000", "-root-time", "1700000000",
+                   "-processors", "1", "-mkfs-time", epoch,
+                   "-all-time", epoch, "-root-time", epoch,
                    "-pseudo-override", "-pf", build_pseudo, "-no-progress"]
         command.extend(options)
         log_path = os.path.join(reference, name + ".mksquashfs.txt")

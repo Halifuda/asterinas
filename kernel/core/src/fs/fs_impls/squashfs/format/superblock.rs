@@ -58,44 +58,53 @@ impl SuperBlock {
     /// Cap the block size at one mebibyte.
     const BLOCK_SIZE_MAX: u32 = 1 << Self::BLOCK_LOG_MAX;
 
+    /// Name the major version this driver reads.
+    const VERSION_MAJOR: u16 = 4;
+
+    /// Name the minor version this driver reads.
+    const VERSION_MINOR: u16 = 0;
+
+    /// Name the high bit a stored length must leave clear.
+    const STORED_BYTES_HIGH_BIT: u64 = 1 << 63;
+
     // The fields below tile the record in order; the const block after decode asserts it.
-    const MAGIC_POS: usize = 0x00;
+    pub(in squashfs) const MAGIC_POS: usize = 0x00;
     const MAGIC_WIDTH: usize = 4;
-    const INODES_POS: usize = 0x04;
+    pub(in squashfs) const INODES_POS: usize = 0x04;
     const INODES_WIDTH: usize = 4;
-    const MKFS_TIME_POS: usize = 0x08;
+    pub(in squashfs) const MKFS_TIME_POS: usize = 0x08;
     const MKFS_TIME_WIDTH: usize = 4;
-    const BLOCK_SIZE_POS: usize = 0x0C;
+    pub(in squashfs) const BLOCK_SIZE_POS: usize = 0x0C;
     const BLOCK_SIZE_WIDTH: usize = 4;
-    const FRAGMENTS_POS: usize = 0x10;
+    pub(in squashfs) const FRAGMENTS_POS: usize = 0x10;
     const FRAGMENTS_WIDTH: usize = 4;
-    const COMPRESSION_POS: usize = 0x14;
+    pub(in squashfs) const COMPRESSION_POS: usize = 0x14;
     const COMPRESSION_WIDTH: usize = 2;
-    const BLOCK_LOG_POS: usize = 0x16;
+    pub(in squashfs) const BLOCK_LOG_POS: usize = 0x16;
     const BLOCK_LOG_WIDTH: usize = 2;
-    const FLAGS_POS: usize = 0x18;
+    pub(in squashfs) const FLAGS_POS: usize = 0x18;
     const FLAGS_WIDTH: usize = 2;
-    const NO_IDS_POS: usize = 0x1A;
+    pub(in squashfs) const NO_IDS_POS: usize = 0x1A;
     const NO_IDS_WIDTH: usize = 2;
-    const MAJOR_POS: usize = 0x1C;
+    pub(in squashfs) const MAJOR_POS: usize = 0x1C;
     const MAJOR_WIDTH: usize = 2;
-    const MINOR_POS: usize = 0x1E;
+    pub(in squashfs) const MINOR_POS: usize = 0x1E;
     const MINOR_WIDTH: usize = 2;
-    const ROOT_INODE_POS: usize = 0x20;
+    pub(in squashfs) const ROOT_INODE_POS: usize = 0x20;
     const ROOT_INODE_WIDTH: usize = InodeRef::SIZE;
-    const STORED_BYTES_POS: usize = 0x28;
+    pub(in squashfs) const STORED_BYTES_POS: usize = 0x28;
     const STORED_BYTES_WIDTH: usize = 8;
-    const ID_TABLE_START_POS: usize = 0x30;
+    pub(in squashfs) const ID_TABLE_START_POS: usize = 0x30;
     const ID_TABLE_START_WIDTH: usize = 8;
-    const XATTR_ID_TABLE_START_POS: usize = 0x38;
+    pub(in squashfs) const XATTR_ID_TABLE_START_POS: usize = 0x38;
     const XATTR_ID_TABLE_START_WIDTH: usize = 8;
-    const INODE_TABLE_START_POS: usize = 0x40;
+    pub(in squashfs) const INODE_TABLE_START_POS: usize = 0x40;
     const INODE_TABLE_START_WIDTH: usize = 8;
-    const DIRECTORY_TABLE_START_POS: usize = 0x48;
+    pub(in squashfs) const DIRECTORY_TABLE_START_POS: usize = 0x48;
     const DIRECTORY_TABLE_START_WIDTH: usize = 8;
-    const FRAGMENT_TABLE_START_POS: usize = 0x50;
+    pub(in squashfs) const FRAGMENT_TABLE_START_POS: usize = 0x50;
     const FRAGMENT_TABLE_START_WIDTH: usize = 8;
-    const LOOKUP_TABLE_START_POS: usize = 0x58;
+    pub(in squashfs) const LOOKUP_TABLE_START_POS: usize = 0x58;
     const LOOKUP_TABLE_START_WIDTH: usize = 8;
 
     /// Read a two-byte little-endian field at `pos`.
@@ -137,7 +146,7 @@ impl SuperBlock {
 
         let major = Self::read_u16(bytes, Self::MAJOR_POS);
         let minor = Self::read_u16(bytes, Self::MINOR_POS);
-        if major != 4 || minor != 0 {
+        if major != Self::VERSION_MAJOR || minor != Self::VERSION_MINOR {
             return None;
         }
 
@@ -162,7 +171,7 @@ impl SuperBlock {
         }
 
         let stored_bytes = Self::read_u64(bytes, Self::STORED_BYTES_POS);
-        if stored_bytes & (1u64 << 63) != 0 {
+        if stored_bytes & Self::STORED_BYTES_HIGH_BIT != 0 {
             return None;
         }
 
@@ -265,8 +274,8 @@ impl SuperBlock {
         self.compression
     }
 
-    pub(in squashfs) fn root_inode(&self) -> &InodeRef {
-        &self.root_inode
+    pub(in squashfs) fn root_inode(&self) -> InodeRef {
+        self.root_inode
     }
 }
 

@@ -48,7 +48,7 @@ impl MetadataRef {
     }
 
     pub(in squashfs) fn from_inode_ref(
-        reference: &InodeRef,
+        reference: InodeRef,
         inode_table_start: ImageOffset,
     ) -> Option<Self> {
         Self::from_relative(
@@ -71,7 +71,7 @@ impl MetadataRef {
     }
 
     pub(super) fn from_xattr_ref(
-        reference: &XattrRef,
+        reference: XattrRef,
         xattr_table_start: ImageOffset,
     ) -> Option<Self> {
         Self::from_relative(

@@ -22,7 +22,7 @@ use super::{
     read::{
         block_list::{BlockListCursor, DataBlockKind},
         dir::{DirCursor, DirWalkMode},
-        inode_record::{DirBody, InodeBody, InodeRecord},
+        inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},
         meta_index::BlockListStart,
         metadata::{MetadataReader, MetadataRef},
         xattr::{XattrGroupReader, XattrVisibility},
@@ -159,7 +159,8 @@ impl SquashfsInode {
                 fs.decompressor(),
             )?;
             // The stored length is 32-bit unsigned, so a stated zero wraps to 2^23 sectors.
-            let xattr_sectors = ((group.stored_xattr_len().wrapping_sub(1) >> 9) + 1) as usize;
+            let xattr_sectors =
+                ((group.stored_xattr_len().wrapping_sub(1) >> SECTOR_SHIFT) + 1) as usize;
             nr_sectors_allocated += xattr_sectors;
         }
 
@@ -311,7 +312,7 @@ impl SquashfsInode {
                 return Ok(inode);
             }
 
-            let position = MetadataRef::from_inode_ref(&entry.inode_ref(), inode_table_start)
+            let position = MetadataRef::from_inode_ref(entry.inode_ref(), inode_table_start)
                 .ok_or_else(|| {
                     Error::with_message(
                         Errno::EIO,
@@ -549,11 +550,7 @@ impl SquashfsInode {
             XattrNamespace::User => XattrVisibility::User,
             XattrNamespace::Trusted => XattrVisibility::Trusted,
             XattrNamespace::System | XattrNamespace::Security => {
-                debug_assert!(
-                    false,
-                    "the VFS lists only the user or the trusted namespace"
-                );
-                return Ok(0);
+                unreachable!("the VFS lists only the user or the trusted namespace")
             }
         };
 

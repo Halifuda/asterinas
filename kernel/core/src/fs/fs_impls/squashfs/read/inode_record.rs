@@ -14,7 +14,7 @@ use super::{
     super::format::{
         inode::{
             DeviceInode, DirInode, InodeHeader, InodeKind, IpcInode, LDeviceInode, LDirInode,
-            LIpcInode, LRegInode, RegInode, SymlinkInode,
+            LIpcInode, LRegInode, NO_XATTR_INDEX, RegInode, SymlinkInode,
         },
         superblock::{ImageOffset, SuperBlock},
     },
@@ -28,6 +28,12 @@ use crate::prelude::*;
 
 /// Mask the file type bits a mode word must leave zero.
 const S_IFMT: u16 = 0o170_000;
+
+/// Hold the byte count of one sector of a file's allocated space.
+pub(in squashfs) const SECTOR_SIZE: u64 = 512;
+
+/// Shift a byte count down to whole sectors.
+pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
 
 #[derive(Clone)]
 pub(in squashfs) enum InodeBody {
@@ -107,12 +113,13 @@ pub(in squashfs) enum FileBody<'a> {
     },
 }
 
-/// Count the 512-byte sectors an extended file's data occupies.
+/// Count the sectors an extended file's data occupies.
 ///
-/// Subtract `sparse` from `file_size` and add 511 before the shift with `wrapping_sub`
-/// and `wrapping_add`, so a sparse count above the file size wraps instead of rounding up.
+/// Subtract `sparse` from `file_size` and add `SECTOR_SIZE - 1` before the shift with
+/// `wrapping_sub` and `wrapping_add`, so a sparse count above the file size wraps
+/// instead of rounding up.
 fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
-    (file_size.wrapping_sub(sparse).wrapping_add(511) >> 9) as usize
+    (file_size.wrapping_sub(sparse).wrapping_add(SECTOR_SIZE - 1) >> SECTOR_SHIFT) as usize
 }
 
 impl FileBody<'_> {
@@ -203,10 +210,12 @@ impl FileBody<'_> {
         }
     }
 
-    /// Returns the number of 512-byte sectors the file's data occupies.
+    /// Returns the number of sectors the file's data occupies.
     pub(in squashfs) fn nr_sectors_allocated(&self) -> usize {
         match self {
-            Self::Basic { inode, .. } => (inode.file_size() as usize).div_ceil(512),
+            Self::Basic { inode, .. } => {
+                (inode.file_size() as usize).div_ceil(SECTOR_SIZE as usize)
+            }
             Self::Extended { inode, .. } => sectors_allocated(inode.file_size(), inode.sparse()),
         }
     }
@@ -426,61 +435,43 @@ impl InodeRecord {
     }
 
     pub(in squashfs) fn file(&self) -> FileBody<'_> {
-        let file = match &self.body {
+        match &self.body {
             InodeBody::File {
                 reg_inode,
                 block_list_position,
-            } => Some(FileBody::Basic {
+            } => FileBody::Basic {
                 inode: reg_inode,
                 block_list_position: *block_list_position,
-            }),
+            },
             InodeBody::ExtendedFile {
                 lreg_inode,
                 block_list_position,
-            } => Some(FileBody::Extended {
+            } => FileBody::Extended {
                 inode: lreg_inode,
                 block_list_position: *block_list_position,
-            }),
-            InodeBody::Dir { .. }
-            | InodeBody::ExtendedDir { .. }
-            | InodeBody::Symlink { .. }
-            | InodeBody::ExtendedSymlink { .. }
-            | InodeBody::Device { .. }
-            | InodeBody::ExtendedDevice { .. }
-            | InodeBody::Ipc { .. }
-            | InodeBody::ExtendedIpc { .. } => None,
-        };
-
-        file.expect("a directory inode has no file body")
+            },
+            _ => panic!("file() called on a {:?} inode", self.kind()),
+        }
     }
 
     /// Returns the directory body of a directory inode.
     pub(in squashfs) fn dir(&self) -> DirBody<'_> {
-        let dir = match &self.body {
-            InodeBody::Dir { dir_inode } => Some(DirBody::Basic { inode: dir_inode }),
+        match &self.body {
+            InodeBody::Dir { dir_inode } => DirBody::Basic { inode: dir_inode },
             InodeBody::ExtendedDir {
                 ldir_inode,
                 index_position,
-            } => Some(DirBody::Extended {
+            } => DirBody::Extended {
                 inode: ldir_inode,
                 index_position: *index_position,
-            }),
-            InodeBody::File { .. }
-            | InodeBody::ExtendedFile { .. }
-            | InodeBody::Symlink { .. }
-            | InodeBody::ExtendedSymlink { .. }
-            | InodeBody::Device { .. }
-            | InodeBody::ExtendedDevice { .. }
-            | InodeBody::Ipc { .. }
-            | InodeBody::ExtendedIpc { .. } => None,
-        };
-
-        dir.expect("a file inode has no directory body")
+            },
+            _ => panic!("dir() called on a {:?} inode", self.kind()),
+        }
     }
 
     /// Returns a symbolic link's body and the position of its first target byte.
     pub(in squashfs) fn symlink(&self) -> (&SymlinkInode, MetadataRef) {
-        let symlink = match &self.body {
+        match &self.body {
             InodeBody::Symlink {
                 inode,
                 target_position,
@@ -488,11 +479,9 @@ impl InodeRecord {
             | InodeBody::ExtendedSymlink {
                 inode,
                 target_position,
-            } => Some((inode, *target_position)),
-            _ => None,
-        };
-
-        symlink.expect("a non-symlink inode has no target")
+            } => (inode, *target_position),
+            _ => panic!("symlink() called on a {:?} inode", self.kind()),
+        }
     }
 
     /// Reads the symbolic link's target bytes from the image.
@@ -512,7 +501,7 @@ impl InodeRecord {
 
     /// Returns the inode's xattr index, or `None` when the inode states none.
     ///
-    /// A stated `0xffff_ffff` is the image's no-attribute marker and becomes `None`.
+    /// A stated `NO_XATTR_INDEX` is the image's no-attribute marker and becomes `None`.
     /// A basic body states no index; an extended body states one in its fixed part,
     /// except an extended symbolic link, whose index follows the target bytes and so
     /// is read after skipping the target length.
@@ -546,7 +535,7 @@ impl InodeRecord {
             }
         };
 
-        Ok(index.filter(|index| *index != u32::MAX))
+        Ok(index.filter(|index| *index != NO_XATTR_INDEX))
     }
 
     pub(in squashfs) fn kind(&self) -> InodeKind {

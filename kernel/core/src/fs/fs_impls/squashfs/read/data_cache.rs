@@ -284,47 +284,41 @@ impl DataCache {
         image.read_exact_at(key.block_position(), &mut stored)?;
 
         let decoded_bytes = if is_uncompressed {
-            match expected {
-                ExpectedLength::Exact => {
-                    if stored.len() != key.expected_len() {
-                        return_errno_with_message!(
-                            Errno::EIO,
-                            "the uncompressed block's length differs from its expected length"
-                        );
-                    }
-                    stored
-                }
-                ExpectedLength::AtMost => {
-                    debug_assert!(
-                        stored.len() <= key.expected_len(),
-                        "an at-most block is no longer than its key's expected length"
+            if matches!(expected, ExpectedLength::Exact) {
+                if stored.len() != key.expected_len() {
+                    return_errno_with_message!(
+                        Errno::EIO,
+                        "the uncompressed block's length differs from its expected length"
                     );
-                    stored
                 }
+                stored
+            } else {
+                debug_assert!(
+                    stored.len() <= key.expected_len(),
+                    "an at-most block is no longer than its key's expected length"
+                );
+                stored
             }
         } else {
             let mut decoded = vec![0u8; key.expected_len()];
             let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
-            match expected {
-                ExpectedLength::Exact => {
-                    if decoded_len != key.expected_len() {
-                        return_errno_with_message!(
-                            Errno::EIO,
-                            "the decompressed block's length differs from its expected length"
-                        );
-                    }
-                    decoded
-                }
-                ExpectedLength::AtMost => {
-                    debug_assert!(
-                        decoded_len <= key.expected_len(),
-                        "a block never decodes past its key's expected length"
+            if matches!(expected, ExpectedLength::Exact) {
+                if decoded_len != key.expected_len() {
+                    return_errno_with_message!(
+                        Errno::EIO,
+                        "the decompressed block's length differs from its expected length"
                     );
-                    // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
-                    // padding, which a fragment reader would otherwise take for block bytes.
-                    decoded.truncate(decoded_len);
-                    decoded
                 }
+                decoded
+            } else {
+                debug_assert!(
+                    decoded_len <= key.expected_len(),
+                    "a block never decodes past its key's expected length"
+                );
+                // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
+                // padding, which a fragment reader would otherwise take for block bytes.
+                decoded.truncate(decoded_len);
+                decoded
             }
         };
 

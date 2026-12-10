@@ -16,6 +16,23 @@ use ostd::const_assert;
 use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
 use crate::prelude::Pod;
 
+/// The image's no-attribute marker in an inode's xattr index field.
+pub(in squashfs) const NO_XATTR_INDEX: u32 = 0xffff_ffff;
+
+/// List the kinds a directory entry's type word names, in 1-based order.
+const DIR_ENTRY_KINDS: [InodeKind; 7] = [
+    InodeKind::Dir,
+    InodeKind::File,
+    InodeKind::Symlink,
+    InodeKind::BlockDevice,
+    InodeKind::CharDevice,
+    InodeKind::Fifo,
+    InodeKind::Socket,
+];
+
+/// Bound the entry types the directory table defines, zero meaning unknown.
+pub(in squashfs) const MAX_DIR_ENTRY_TYPE: u16 = DIR_ENTRY_KINDS.len() as u16;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in squashfs) enum InodeKind {
     Dir,
@@ -56,16 +73,8 @@ impl InodeKind {
     }
 
     pub(in squashfs) fn from_dir_entry_type(word: u16) -> Option<Self> {
-        match word {
-            1 => Some(Self::Dir),
-            2 => Some(Self::File),
-            3 => Some(Self::Symlink),
-            4 => Some(Self::BlockDevice),
-            5 => Some(Self::CharDevice),
-            6 => Some(Self::Fifo),
-            7 => Some(Self::Socket),
-            _ => None,
-        }
+        let index = usize::from(word.checked_sub(1)?);
+        DIR_ENTRY_KINDS.get(index).copied()
     }
 }
 
@@ -229,11 +238,11 @@ pub(in squashfs) struct LRegInode {
     sparse: u64,
     /// Hold the hard link count the image states.
     nlink: u32,
-    /// Hold the fragment index, or `0xffff_ffff` when the file has no fragment.
+    /// Hold the fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
     fragment_index: u32,
     /// Hold the tail's byte offset inside the fragment block.
     fragment_in_block_offset: u32,
-    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -269,7 +278,7 @@ impl LRegInode {
         self.nlink
     }
 
-    /// Returns the fragment index, or `0xffff_ffff` when the file has no fragment.
+    /// Returns the fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
         self.fragment_index
     }
@@ -279,7 +288,7 @@ impl LRegInode {
         self.fragment_in_block_offset
     }
 
-    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -350,7 +359,7 @@ pub(in squashfs) struct LDirInode {
     index_count: u16,
     /// Hold the directory data's offset inside the first metadata block.
     in_block_offset: u16,
-    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -396,7 +405,7 @@ impl LDirInode {
         self.in_block_offset
     }
 
-    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -491,7 +500,7 @@ pub(in squashfs) struct LDeviceInode {
     nlink: u32,
     /// Hold the encoded device number.
     rdev: u32,
-    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -517,7 +526,7 @@ impl LDeviceInode {
         self.rdev
     }
 
-    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -564,7 +573,7 @@ const_assert!(size_of::<IpcInode>() == IpcInode::SIZE);
 pub(in squashfs) struct LIpcInode {
     /// Hold the hard link count the image states.
     nlink: u32,
-    /// Hold the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Hold the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     xattr_index: u32,
 }
 
@@ -585,7 +594,7 @@ impl LIpcInode {
         self.nlink
     }
 
-    /// Returns the xattr id, or `0xffff_ffff` when the inode has none.
+    /// Returns the xattr id, or `NO_XATTR_INDEX` when the inode has none.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
