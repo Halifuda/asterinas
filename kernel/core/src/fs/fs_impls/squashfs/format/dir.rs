@@ -10,6 +10,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use ostd::const_assert;
+
 use crate::prelude::Pod;
 
 pub(in squashfs) const MAX_ENTRIES_PER_HEADER: u32 = 256;
@@ -47,7 +49,7 @@ impl DirHeader {
     }
 }
 
-const _: () = assert!(size_of::<DirHeader>() == DirHeader::SIZE);
+const_assert!(size_of::<DirHeader>() == DirHeader::SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -85,7 +87,7 @@ impl DirEntryHeader {
     }
 }
 
-const _: () = assert!(size_of::<DirEntryHeader>() == DirEntryHeader::SIZE);
+const_assert!(size_of::<DirEntryHeader>() == DirEntryHeader::SIZE);
 
 /// Hold the fixed part of one directory index entry.
 ///
@@ -131,4 +133,4 @@ impl DirIndexEntryHeader {
     }
 }
 
-const _: () = assert!(size_of::<DirIndexEntryHeader>() == DirIndexEntryHeader::SIZE);
+const_assert!(size_of::<DirIndexEntryHeader>() == DirIndexEntryHeader::SIZE);

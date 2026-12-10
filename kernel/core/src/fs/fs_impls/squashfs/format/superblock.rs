@@ -10,7 +10,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use ostd::mm::PAGE_SIZE;
+use ostd::{const_assert, mm::PAGE_SIZE};
 
 use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
 
@@ -271,50 +271,52 @@ impl SuperBlock {
 }
 
 // Tiling: the fields start where the previous one ends and fill the record exactly.
-const _: () = {
-    assert!(SuperBlock::MAGIC_POS == 0);
-    assert!(SuperBlock::MAGIC_POS + SuperBlock::MAGIC_WIDTH == SuperBlock::INODES_POS);
-    assert!(SuperBlock::INODES_POS + SuperBlock::INODES_WIDTH == SuperBlock::MKFS_TIME_POS);
-    assert!(SuperBlock::MKFS_TIME_POS + SuperBlock::MKFS_TIME_WIDTH == SuperBlock::BLOCK_SIZE_POS);
-    assert!(SuperBlock::BLOCK_SIZE_POS + SuperBlock::BLOCK_SIZE_WIDTH == SuperBlock::FRAGMENTS_POS);
-    assert!(SuperBlock::FRAGMENTS_POS + SuperBlock::FRAGMENTS_WIDTH == SuperBlock::COMPRESSION_POS);
-    assert!(
-        SuperBlock::COMPRESSION_POS + SuperBlock::COMPRESSION_WIDTH == SuperBlock::BLOCK_LOG_POS
-    );
-    assert!(SuperBlock::BLOCK_LOG_POS + SuperBlock::BLOCK_LOG_WIDTH == SuperBlock::FLAGS_POS);
-    assert!(SuperBlock::FLAGS_POS + SuperBlock::FLAGS_WIDTH == SuperBlock::NO_IDS_POS);
-    assert!(SuperBlock::NO_IDS_POS + SuperBlock::NO_IDS_WIDTH == SuperBlock::MAJOR_POS);
-    assert!(SuperBlock::MAJOR_POS + SuperBlock::MAJOR_WIDTH == SuperBlock::MINOR_POS);
-    assert!(SuperBlock::MINOR_POS + SuperBlock::MINOR_WIDTH == SuperBlock::ROOT_INODE_POS);
-    assert!(
-        SuperBlock::ROOT_INODE_POS + SuperBlock::ROOT_INODE_WIDTH == SuperBlock::STORED_BYTES_POS
-    );
-    assert!(
-        SuperBlock::STORED_BYTES_POS + SuperBlock::STORED_BYTES_WIDTH
-            == SuperBlock::ID_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::ID_TABLE_START_POS + SuperBlock::ID_TABLE_START_WIDTH
-            == SuperBlock::XATTR_ID_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::XATTR_ID_TABLE_START_POS + SuperBlock::XATTR_ID_TABLE_START_WIDTH
-            == SuperBlock::INODE_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::INODE_TABLE_START_POS + SuperBlock::INODE_TABLE_START_WIDTH
-            == SuperBlock::DIRECTORY_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::DIRECTORY_TABLE_START_POS + SuperBlock::DIRECTORY_TABLE_START_WIDTH
-            == SuperBlock::FRAGMENT_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::FRAGMENT_TABLE_START_POS + SuperBlock::FRAGMENT_TABLE_START_WIDTH
-            == SuperBlock::LOOKUP_TABLE_START_POS
-    );
-    assert!(
-        SuperBlock::LOOKUP_TABLE_START_POS + SuperBlock::LOOKUP_TABLE_START_WIDTH
-            == SuperBlock::SIZE
-    );
-};
+const_assert!(SuperBlock::MAGIC_POS == 0);
+const_assert!(SuperBlock::MAGIC_POS + SuperBlock::MAGIC_WIDTH == SuperBlock::INODES_POS);
+const_assert!(SuperBlock::INODES_POS + SuperBlock::INODES_WIDTH == SuperBlock::MKFS_TIME_POS);
+const_assert!(
+    SuperBlock::MKFS_TIME_POS + SuperBlock::MKFS_TIME_WIDTH == SuperBlock::BLOCK_SIZE_POS
+);
+const_assert!(
+    SuperBlock::BLOCK_SIZE_POS + SuperBlock::BLOCK_SIZE_WIDTH == SuperBlock::FRAGMENTS_POS
+);
+const_assert!(
+    SuperBlock::FRAGMENTS_POS + SuperBlock::FRAGMENTS_WIDTH == SuperBlock::COMPRESSION_POS
+);
+const_assert!(
+    SuperBlock::COMPRESSION_POS + SuperBlock::COMPRESSION_WIDTH == SuperBlock::BLOCK_LOG_POS
+);
+const_assert!(SuperBlock::BLOCK_LOG_POS + SuperBlock::BLOCK_LOG_WIDTH == SuperBlock::FLAGS_POS);
+const_assert!(SuperBlock::FLAGS_POS + SuperBlock::FLAGS_WIDTH == SuperBlock::NO_IDS_POS);
+const_assert!(SuperBlock::NO_IDS_POS + SuperBlock::NO_IDS_WIDTH == SuperBlock::MAJOR_POS);
+const_assert!(SuperBlock::MAJOR_POS + SuperBlock::MAJOR_WIDTH == SuperBlock::MINOR_POS);
+const_assert!(SuperBlock::MINOR_POS + SuperBlock::MINOR_WIDTH == SuperBlock::ROOT_INODE_POS);
+const_assert!(
+    SuperBlock::ROOT_INODE_POS + SuperBlock::ROOT_INODE_WIDTH == SuperBlock::STORED_BYTES_POS
+);
+const_assert!(
+    SuperBlock::STORED_BYTES_POS + SuperBlock::STORED_BYTES_WIDTH == SuperBlock::ID_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::ID_TABLE_START_POS + SuperBlock::ID_TABLE_START_WIDTH
+        == SuperBlock::XATTR_ID_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::XATTR_ID_TABLE_START_POS + SuperBlock::XATTR_ID_TABLE_START_WIDTH
+        == SuperBlock::INODE_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::INODE_TABLE_START_POS + SuperBlock::INODE_TABLE_START_WIDTH
+        == SuperBlock::DIRECTORY_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::DIRECTORY_TABLE_START_POS + SuperBlock::DIRECTORY_TABLE_START_WIDTH
+        == SuperBlock::FRAGMENT_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::FRAGMENT_TABLE_START_POS + SuperBlock::FRAGMENT_TABLE_START_WIDTH
+        == SuperBlock::LOOKUP_TABLE_START_POS
+);
+const_assert!(
+    SuperBlock::LOOKUP_TABLE_START_POS + SuperBlock::LOOKUP_TABLE_START_WIDTH == SuperBlock::SIZE
+);

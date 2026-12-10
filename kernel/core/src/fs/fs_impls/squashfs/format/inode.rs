@@ -11,6 +11,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use ostd::const_assert;
+
 use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
 use crate::prelude::Pod;
 
@@ -149,7 +151,7 @@ impl InodeHeader {
     }
 }
 
-const _: () = assert!(size_of::<InodeHeader>() == InodeHeader::SIZE);
+const_assert!(size_of::<InodeHeader>() == InodeHeader::SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -209,7 +211,7 @@ impl RegInode {
     }
 }
 
-const _: () = assert!(size_of::<RegInode>() == RegInode::SIZE);
+const_assert!(size_of::<RegInode>() == RegInode::SIZE);
 
 /// Hold the LREG body's fixed-width fields in the image's order.
 ///
@@ -283,7 +285,7 @@ impl LRegInode {
     }
 }
 
-const _: () = assert!(size_of::<LRegInode>() == LRegInode::SIZE);
+const_assert!(size_of::<LRegInode>() == LRegInode::SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -326,7 +328,7 @@ impl DirInode {
     }
 }
 
-const _: () = assert!(size_of::<DirInode>() == DirInode::SIZE);
+const_assert!(size_of::<DirInode>() == DirInode::SIZE);
 
 /// Hold the LDIR body's fixed-width fields in the image's order.
 ///
@@ -400,7 +402,7 @@ impl LDirInode {
     }
 }
 
-const _: () = assert!(size_of::<LDirInode>() == LDirInode::SIZE);
+const_assert!(size_of::<LDirInode>() == LDirInode::SIZE);
 
 /// Hold the fixed part of a symbolic link's body, before its target bytes.
 ///
@@ -440,7 +442,7 @@ impl SymlinkInode {
     }
 }
 
-const _: () = assert!(size_of::<SymlinkInode>() == SymlinkInode::SIZE);
+const_assert!(size_of::<SymlinkInode>() == SymlinkInode::SIZE);
 
 /// Hold the fixed part of a block or character device's body.
 ///
@@ -477,7 +479,7 @@ impl DeviceInode {
     }
 }
 
-const _: () = assert!(size_of::<DeviceInode>() == DeviceInode::SIZE);
+const_assert!(size_of::<DeviceInode>() == DeviceInode::SIZE);
 
 /// Hold the fixed part of an extended block or character device's body.
 ///
@@ -521,7 +523,7 @@ impl LDeviceInode {
     }
 }
 
-const _: () = assert!(size_of::<LDeviceInode>() == LDeviceInode::SIZE);
+const_assert!(size_of::<LDeviceInode>() == LDeviceInode::SIZE);
 
 /// Hold the fixed part of a FIFO or socket's body.
 ///
@@ -552,7 +554,7 @@ impl IpcInode {
     }
 }
 
-const _: () = assert!(size_of::<IpcInode>() == IpcInode::SIZE);
+const_assert!(size_of::<IpcInode>() == IpcInode::SIZE);
 
 /// Hold the fixed part of an extended FIFO or socket's body.
 ///
@@ -589,4 +591,4 @@ impl LIpcInode {
     }
 }
 
-const _: () = assert!(size_of::<LIpcInode>() == LIpcInode::SIZE);
+const_assert!(size_of::<LIpcInode>() == LIpcInode::SIZE);

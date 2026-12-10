@@ -11,6 +11,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use ostd::const_assert;
+
 use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
 use crate::prelude::Pod;
 
@@ -57,11 +59,9 @@ impl XattrRef {
 }
 
 // Tiling: the two fields are the whole reference, sixteen bits and forty-eight bits.
-const _: () = {
-    assert!(XattrRef::IN_BLOCK_OFFSET_BITS == 16);
-    assert!(XattrRef::TABLE_OFFSET_BITS == 48);
-    assert!(XattrRef::IN_BLOCK_OFFSET_BITS + XattrRef::TABLE_OFFSET_BITS == 64);
-};
+const_assert!(XattrRef::IN_BLOCK_OFFSET_BITS == 16);
+const_assert!(XattrRef::TABLE_OFFSET_BITS == 48);
+const_assert!(XattrRef::IN_BLOCK_OFFSET_BITS + XattrRef::TABLE_OFFSET_BITS == 64);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -94,7 +94,7 @@ impl XattrIdTableHeader {
     }
 }
 
-const _: () = assert!(size_of::<XattrIdTableHeader>() == XattrIdTableHeader::SIZE);
+const_assert!(size_of::<XattrIdTableHeader>() == XattrIdTableHeader::SIZE);
 
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct XattrIdEntry {
@@ -158,18 +158,15 @@ impl XattrIdEntry {
 }
 
 // Tiling: the entry's fields start where the previous one ends and fill the sixteen bytes.
-const _: () = {
-    assert!(XattrIdEntry::XATTR_POS == 0);
-    assert!(XattrIdEntry::XATTR_POS + XattrIdEntry::XATTR_WIDTH == XattrIdEntry::ENTRY_COUNT_POS);
-    assert!(
-        XattrIdEntry::ENTRY_COUNT_POS + XattrIdEntry::ENTRY_COUNT_WIDTH
-            == XattrIdEntry::STORED_XATTR_LEN_POS
-    );
-    assert!(
-        XattrIdEntry::STORED_XATTR_LEN_POS + XattrIdEntry::STORED_XATTR_LEN_WIDTH
-            == XattrIdEntry::SIZE
-    );
-};
+const_assert!(XattrIdEntry::XATTR_POS == 0);
+const_assert!(XattrIdEntry::XATTR_POS + XattrIdEntry::XATTR_WIDTH == XattrIdEntry::ENTRY_COUNT_POS);
+const_assert!(
+    XattrIdEntry::ENTRY_COUNT_POS + XattrIdEntry::ENTRY_COUNT_WIDTH
+        == XattrIdEntry::STORED_XATTR_LEN_POS
+);
+const_assert!(
+    XattrIdEntry::STORED_XATTR_LEN_POS + XattrIdEntry::STORED_XATTR_LEN_WIDTH == XattrIdEntry::SIZE
+);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -214,7 +211,7 @@ impl XattrEntryHeader {
     }
 }
 
-const _: () = assert!(size_of::<XattrEntryHeader>() == XattrEntryHeader::SIZE);
+const_assert!(size_of::<XattrEntryHeader>() == XattrEntryHeader::SIZE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -237,4 +234,4 @@ impl XattrValueHeader {
     }
 }
 
-const _: () = assert!(size_of::<XattrValueHeader>() == XattrValueHeader::SIZE);
+const_assert!(size_of::<XattrValueHeader>() == XattrValueHeader::SIZE);

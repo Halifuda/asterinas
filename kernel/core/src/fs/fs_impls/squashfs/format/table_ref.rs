@@ -9,6 +9,8 @@
 //! this shape; resolving the table-relative offset belongs to the reader, which is
 //! the only layer that knows the table's image position.
 
+use ostd::const_assert;
+
 /// Splits an eight-byte table-relative reference into its table offset and in-block offset.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TableRefEncoding {
@@ -62,14 +64,12 @@ impl TableRefEncoding {
 }
 
 // Tiling: the encoded fields start where the previous one ends and fill the eight bytes.
-const _: () = {
-    assert!(TableRefEncoding::IN_BLOCK_OFFSET_POS == 0);
-    assert!(
-        TableRefEncoding::IN_BLOCK_OFFSET_POS + TableRefEncoding::IN_BLOCK_OFFSET_WIDTH
-            == TableRefEncoding::TABLE_OFFSET_POS
-    );
-    assert!(
-        TableRefEncoding::TABLE_OFFSET_POS + TableRefEncoding::TABLE_OFFSET_WIDTH
-            == TableRefEncoding::SIZE
-    );
-};
+const_assert!(TableRefEncoding::IN_BLOCK_OFFSET_POS == 0);
+const_assert!(
+    TableRefEncoding::IN_BLOCK_OFFSET_POS + TableRefEncoding::IN_BLOCK_OFFSET_WIDTH
+        == TableRefEncoding::TABLE_OFFSET_POS
+);
+const_assert!(
+    TableRefEncoding::TABLE_OFFSET_POS + TableRefEncoding::TABLE_OFFSET_WIDTH
+        == TableRefEncoding::SIZE
+);

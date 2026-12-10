@@ -11,6 +11,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use ostd::const_assert;
+
 use super::{block::SizeWord, superblock::ImageOffset};
 
 /// Describe one fragment block as the image states it.
@@ -82,17 +84,15 @@ impl FragmentEntry {
     }
 }
 
-const _: () = {
-    assert!(FragmentEntry::BLOCK_START_POS == 0);
-    assert!(
-        FragmentEntry::BLOCK_START_POS + FragmentEntry::BLOCK_START_WIDTH
-            == FragmentEntry::SIZE_WORD_POS
-    );
-    assert!(
-        FragmentEntry::SIZE_WORD_POS + FragmentEntry::SIZE_WORD_WIDTH == FragmentEntry::UNUSED_POS
-    );
-    assert!(FragmentEntry::UNUSED_POS + FragmentEntry::UNUSED_WIDTH == FragmentEntry::SIZE);
-};
+const_assert!(FragmentEntry::BLOCK_START_POS == 0);
+const_assert!(
+    FragmentEntry::BLOCK_START_POS + FragmentEntry::BLOCK_START_WIDTH
+        == FragmentEntry::SIZE_WORD_POS
+);
+const_assert!(
+    FragmentEntry::SIZE_WORD_POS + FragmentEntry::SIZE_WORD_WIDTH == FragmentEntry::UNUSED_POS
+);
+const_assert!(FragmentEntry::UNUSED_POS + FragmentEntry::UNUSED_WIDTH == FragmentEntry::SIZE);
 
 /// Name one metadata block of the fragment table.
 ///
