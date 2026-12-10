@@ -22,11 +22,14 @@ use crate::prelude::*;
 /// its reader instead of being decompressed.
 pub(in squashfs) const GZIP_COMPRESSION_ID: u16 = 1;
 
+/// The mount's decompressor: the compression id it accepts and the operation that inflates one
+/// stored block.
 pub(in squashfs) struct Decompressor {
     compression_id: u16,
 }
 
 impl Decompressor {
+    /// Creates the handle that inflates blocks stored with `compression_id`.
     pub(in squashfs) fn new(compression_id: u16) -> Self {
         Self { compression_id }
     }

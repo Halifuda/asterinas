@@ -23,14 +23,19 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// How many block list entries one metadata block holds.
 const ITEMS_PER_METADATA_BLOCK: usize = METADATA_BLOCK_SIZE / BlockListEntry::SIZE;
 
+/// How many points one slot stores.
 const ENTRIES_PER_SLOT: usize = 127;
 
+/// How many slots the index keeps.
 const SLOT_COUNT: usize = 8;
 
+/// The largest number of steps one point may skip.
 const MAX_SKIP: usize = 7;
 
+/// The mount's index of a large file's block list, holding a few slots of points.
 pub(in squashfs) struct MetaIndex {
     inode_table_start: ImageOffset,
     state: Mutex<MetaIndexState>,
@@ -96,8 +101,8 @@ impl MetaIndex {
     }
 
     fn skip(blocks: usize) -> usize {
-        // min(MAX_SKIP, blocks / ((ENTRIES_PER_SLOT + 1) * ITEMS_PER_METADATA_BLOCK) + 1);
-        // the divisor counts one point more than a slot holds.
+        // The trailing `+ 1` keeps a short list from computing a zero step, and the divisor
+        // counts one point more than a slot holds.
         (blocks / ((ENTRIES_PER_SLOT + 1) * ITEMS_PER_METADATA_BLOCK) + 1).min(MAX_SKIP)
     }
 
@@ -205,11 +210,11 @@ struct MetaSlot {
     first_scaled_block: usize,
     skip: usize,
     locked: bool,
-    /// Hold the number of blocks in the indexed list.
+    /// The number of blocks in the indexed list.
     block_count: usize,
-    /// Hold the position of the indexed list's first entry.
+    /// The position of the indexed list's first entry.
     block_list_position: MetadataRef,
-    /// Hold the image position of the indexed list's first data block.
+    /// The image position of the indexed list's first data block.
     data_block_start: ImageOffset,
     points: Arc<Mutex<MetaSlotPoints>>,
 }
@@ -280,6 +285,7 @@ impl MetaEntry {
     }
 }
 
+/// One recorded point: a block index, its block list entry's position, and its data position.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct MetaIndexPosition {
     data_block_index: usize,
@@ -301,6 +307,7 @@ impl MetaIndexPosition {
     }
 }
 
+/// Where a file's block list starts and how many blocks it names.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct BlockListStart {
     block_count: usize,
@@ -339,7 +346,7 @@ struct MetaIndexClaim<'a> {
     slot: usize,
     points: Arc<Mutex<MetaSlotPoints>>,
     skip: usize,
-    /// Hold the scaled block number of the slot's first point.
+    /// The scaled block number of the slot's first point.
     first_scaled_block: usize,
 }
 
@@ -485,10 +492,8 @@ impl Drop for MetaIndexClaim<'_> {
 
 /// The path a meta-index lookup takes for one target block inside the list.
 ///
-/// The three labels are the only early decisions `MetaIndex::position` can take
-/// before it reads an entry once the target is inside the list; a target past the
-/// list is rejected before any slot is consulted.
-/// No label can be mistaken for another.
+/// The three labels are the only early decisions `MetaIndex::position` takes before it reads
+/// an entry.
 #[cfg(ktest)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetaIndexPath {
@@ -500,20 +505,10 @@ enum MetaIndexPath {
     Exhausted,
 }
 
-/// Classify which meta-index path a target block takes, without reading anything.
+/// Classifies which meta-index path a target block takes, without reading anything.
 ///
-/// Input: the indexed list's `block_list`, a target block inside the list, and the
-/// slot table (`state`); an unallocated slot table can still take a slot.
-/// The inode number is not an input: it selects a resume point within a slot, not
-/// whether a slot can be taken.
-/// Output: [`MetaIndexPath::BelowFirstStep`] when the target lies below one step,
-/// [`MetaIndexPath::Exhausted`] when every slot is held, and
-/// [`MetaIndexPath::Slotted`] otherwise.
-///
-/// The classification must follow the early decisions of `MetaIndex::position`; the
-/// three paths differ only in how far the walk runs, never in the bytes it returns.
-/// This seam classifies without reading, so a ktest can label a path before it reads;
-/// the block list itself still comes from a synthetic in-memory image.
+/// The classification follows the early decisions of `MetaIndex::position`; it exists so a
+/// ktest can label a path before it reads.
 #[cfg(ktest)]
 fn classify_path(
     block_list: &BlockListStart,
@@ -573,18 +568,18 @@ mod tests {
     };
     use crate::thread::kernel_thread::ThreadOptions;
 
-    /// Hold a block device that serves one zeroed in-memory segment.
+    /// A block device that serves one zeroed in-memory segment.
     ///
     /// It is 4 KiB per block and 512 bytes per sector, and whatever the test writes
     /// before `Image::open` is what the image reads back.
-    /// It blocks the ktest from needing a real device or a mounted filesystem.
+    /// It keeps the ktest from needing a real device or a mounted filesystem.
     struct MetaIndexMemoryDisk {
-        /// Hold the bytes every read and write of this device addresses.
+        /// The bytes every read and write of this device addresses.
         segment: Segment<()>,
     }
 
     impl MetaIndexMemoryDisk {
-        /// Allocate `block_count` zeroed 4 KiB blocks.
+        /// Allocates `block_count` zeroed 4 KiB blocks.
         fn new(block_count: usize) -> Self {
             const DISK_BLOCK_SIZE: usize = 4096;
             let npages = (block_count * DISK_BLOCK_SIZE).div_ceil(PAGE_SIZE);
@@ -649,19 +644,19 @@ mod tests {
         }
     }
 
-    /// Hold an opened synthetic image and the size of the block list it states.
+    /// An opened synthetic image and the size of the block list it states.
     struct MetaIndexImage {
-        /// Hold the opened image, which keeps its memory disk alive.
+        /// The opened image, which keeps its memory disk alive.
         image: Image,
-        /// Hold the number of entries in the stated block list.
+        /// The number of entries in the stated block list.
         block_count: usize,
-        /// Hold the image position where the block list's first entry starts.
+        /// The image position where the block list's first entry starts.
         block_list_position: ImageOffset,
-        /// Hold the image position of the first data block the list's entries name.
+        /// The image position of the first data block the list's entries name.
         data_block_start: ImageOffset,
     }
 
-    /// Build an image whose block list holds 2049 entries across two metadata blocks.
+    /// Builds an image whose block list holds 2049 entries across two metadata blocks.
     ///
     /// At a 4096-byte block size one step of the index is 2048 entries, so 2049
     /// entries span exactly two 8192-byte metadata blocks.
@@ -760,8 +755,7 @@ mod tests {
         }
     }
 
-    /// Drive one target block through the slotted, exhausted, and below-first-step
-    /// paths.
+    /// Drives one target block through the slotted, exhausted, and below-first-step paths.
     ///
     /// The three paths must return the same block list entries as a walk from the
     /// list's first entry, and name the same block descriptor. The entries come from a
@@ -958,7 +952,7 @@ mod tests {
         );
     }
 
-    /// Fetch one corrupt block with eight concurrent callers through the data cache.
+    /// Fetches one corrupt block with eight concurrent callers through the data cache.
     ///
     /// The last metadata block's payload is not a zlib stream, so every fill fails
     /// with `EIO`. Each caller must return: a failing fill removes the entry and

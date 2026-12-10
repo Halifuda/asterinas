@@ -26,6 +26,7 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// A directory entry: its inode reference, inode number, kind, and name.
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
     inode_number: u64,
@@ -51,28 +52,29 @@ impl DirEntry {
     }
 }
 
-/// Hold the reader a walk serves and how it treats a damaged directory stream.
+/// How a walk reports a damaged directory stream.
 #[derive(Clone, Copy)]
 pub(in squashfs) enum DirWalkMode {
-    /// Report a damaged stream as `EIO`.
+    /// A damaged stream is `EIO`.
     Lookup,
-    /// End the listing at a damaged stream without an error.
+    /// A damaged stream ends the listing without an error.
     Readdir,
 }
 
+/// A cursor that walks one directory's content, one entry per call.
 pub(in squashfs) struct DirCursor<'a> {
     reader: MetadataReader<'a>,
     remaining: usize,
     consumed: usize,
-    /// Resume the walk after entries that end at or before this external offset.
+    /// The external offset at or before which entries are already consumed.
     resume_at: usize,
-    /// Hold how the walk reports a damaged stream.
+    /// How the walk reports a damaged stream.
     mode: DirWalkMode,
-    /// Hold the run whose entries are still being walked, if a run is open.
+    /// The run whose entries are still being walked, if a run is open.
     run_header: Option<DirHeader>,
-    /// Count the entries of the open run that have not been read yet.
+    /// The entries of the open run that have not been read yet.
     run_entries_left: u32,
-    /// Bound the inode numbers an entry may name.
+    /// The bound on the inode numbers an entry may name.
     inodes: u32,
 }
 
@@ -98,6 +100,9 @@ impl<'a> DirCursor<'a> {
     }
 
     /// Returns a cursor that starts at the run the directory index selects.
+    ///
+    /// A point whose directory data cannot be read ends the walk instead of failing it: the
+    /// index declines to serve the seek.
     pub(in squashfs) fn new_indexed(
         image: &'a Image,
         cache: &'a MetadataCache,
@@ -159,8 +164,6 @@ impl<'a> DirCursor<'a> {
                     cursor.consumed = index;
                     cursor.remaining = cursor.remaining.saturating_sub(index);
                     cursor.reader = MetadataReader::new(image, cache, decompressor, point);
-                    // A point whose directory data cannot be read ends the walk
-                    // instead of failing it: the index declines to serve the seek.
                     if cursor.remaining > 0
                         && !cache
                             .fetch(image, point.block_position(), decompressor)
@@ -227,10 +230,13 @@ impl<'a> DirCursor<'a> {
         }
     }
 
+    /// Returns the walk's position in the numbering that counts `.` and `..`.
     pub(in squashfs) fn position(&self) -> usize {
         self.consumed + 3
     }
 
+    /// Returns the next entry, or `None` at the content's end or at a damaged stream that the
+    /// mode ends the walk at.
     pub(in squashfs) fn next_entry(&mut self) -> Result<Option<DirEntry>> {
         loop {
             let header = match self.run_header {

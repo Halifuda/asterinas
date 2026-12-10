@@ -26,17 +26,16 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Bound the cache at eight entries.
+/// The cache's bound, counted in entries rather than bytes.
 ///
-/// Eight entries of at most 8192 bytes each cap the decoded bytes at 64 KiB.
-/// The bound is on entries rather than bytes because every entry is one decoded
-/// metadata block; without it a mount would keep every block it ever reads.
+/// Eight entries of at most [`METADATA_BLOCK_SIZE`] bytes each hold at most 64 KiB, and an
+/// entry is always one whole metadata block.
 const CACHED_BLOCK_LIMIT: usize = 8;
 
 pub(super) struct MetadataBlock {
     block_position: ImageOffset,
     decoded_bytes: Vec<u8>,
-    /// Hold the image position where the next metadata block starts.
+    /// The image position where the next metadata block starts.
     ///
     /// It is this block's position plus its 2-byte header and its stored length,
     /// because consecutive blocks are stored back to back with no padding.
@@ -56,38 +55,33 @@ impl MetadataBlock {
         in_block_offset < self.decoded_bytes.len()
     }
 
-    /// Return the image position where the next metadata block starts.
+    /// Returns the image position where the next metadata block starts.
     pub(super) fn next_block_position(&self) -> ImageOffset {
         self.next_block_position
     }
 }
 
-/// Hold one published block and its CLOCK reference mark.
+/// One published block and its CLOCK reference mark.
 ///
 /// A true mark grants the entry one sweep of grace: a sweep that reaches it while
 /// it is unpinned clears the mark, and only a later visit may drop the entry.
-/// A reader holds its own `Arc`, so the sweep can drop an entry without freeing
-/// bytes the reader still uses; the strong count keeps such an entry pinned.
-/// This blocks two mistakes: dropping a block a reader is still reading, and
-/// treating the reference mark as a pin, which would keep a hit entry resident
-/// forever.
+/// A reader holds its own `Arc`, so the sweep drops the entry from the map without
+/// freeing bytes the reader still uses.
 struct CacheEntry {
-    /// Hold the decoded block.
+    /// The decoded block.
     block: Arc<MetadataBlock>,
-    /// Record the second chance granted by a hit or a publish.
+    /// The second chance granted by a hit or a publish.
     referenced: bool,
 }
 
-/// Hold the entries and the order a sweep visits them.
+/// The published entries and the order a sweep visits them.
 ///
-/// Every key in `clock` that is still in `blocks` names a published entry.
-/// A key left in `clock` after its entry was dropped names no entry and is skipped.
-/// This blocks two mistakes: dropping one key twice, and taking a stale ring key
-/// for a live entry.
+/// Every key in `clock` that is still in `blocks` names a published entry; a key left
+/// in `clock` after its entry was dropped names no entry and is skipped.
 struct CacheInner {
-    /// Hold the published entries by their image position.
+    /// The published entries, by image position.
     blocks: BTreeMap<ImageOffset, CacheEntry>,
-    /// Hold the keys in the order a sweep reaches them, oldest first.
+    /// The keys in the order a sweep reaches them, oldest first.
     clock: VecDeque<ImageOffset>,
 }
 
@@ -167,7 +161,7 @@ impl MetadataCache {
 }
 
 impl CacheInner {
-    /// Reclaim entries after `published` was inserted, never waiting for one.
+    /// Reclaims entries after `published` is inserted, never waiting for one.
     ///
     /// `published` goes to the back of the sweep order.
     /// A sweep runs only while `blocks` holds more than `CACHED_BLOCK_LIMIT`

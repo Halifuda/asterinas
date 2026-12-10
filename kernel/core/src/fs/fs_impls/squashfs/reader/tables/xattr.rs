@@ -8,7 +8,7 @@
 //! [`MetadataReader`] and keeping no name or value after the call. The count is the only
 //! bound: a count past the records runs to the chain's end, where the read fails with EIO.
 //!
-//! The xattr id table: where each inode's group of extended attributes begins.
+//! # The xattr id table
 //!
 //! An inode names its attributes by an index into this table. A 16-byte header states the
 //! xattr data area's position and the entry count, then an array of 8-byte absolute
@@ -37,25 +37,44 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// The bytes one index position of the xattr id table occupies on the image.
 const XATTR_INDEX_ENTRY_SIZE: usize = size_of::<ImageOffset>();
 
+/// How many id entries one metadata block holds.
 const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / size_of::<XattrIdEntry>();
 
+/// The first value length that no longer fits the `int` the VFS returns.
+///
+/// The limit guards the return conversion rather than the format, whose stored length is a
+/// 32-bit field.
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
-/// Holds the chunk every stored-byte copy reads through.
+/// The chunk every stored-byte copy reads through.
 const STORED_COPY_CHUNK: usize = 512;
 
+/// The xattr id table: where each inode's group of extended attributes begins.
+///
+/// Loading reads the header and the block positions once; a lookup walks the one block that
+/// holds the inode's id entry.
 pub(in squashfs) struct XattrIdTable {
+    /// The positions of the metadata blocks that hold the id entries, in image order.
     index: Vec<ImageOffset>,
     /// Always `index[0]`: cached at load so `lookup` needs no `expect`, and it
     /// bounds the xattr data area.
     first_block: ImageOffset,
+    /// The xattr data area's absolute start, which out-of-line values count from.
     xattr_table_start: ImageOffset,
+    /// How many id entries the table holds, one per inode with extended attributes.
     xattr_ids: u32,
 }
 
 impl XattrIdTable {
+    /// Reads the xattr id table at mount: the header, then the positions of the blocks that
+    /// hold the id entries.
+    ///
+    /// A superblock position of `NO_TABLE_START` yields `None`. The positions must lie before
+    /// the table and at most one stored block apart, and the index must end at the image's
+    /// stored length, so no later read can leave the image.
     pub(in squashfs) fn load(image: &Image) -> Result<Option<Self>> {
         let super_block = image.super_block();
         let table_start = super_block.xattr_id_table_start();
@@ -108,6 +127,8 @@ impl XattrIdTable {
             index.push(u64::from_le_bytes(*entry));
         }
 
+        // Two consecutive id blocks lie at most one stored metadata block apart: a 2-byte
+        // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
         let mut previous = None;
         for &position in &index {
             if position >= table_start {
@@ -129,6 +150,7 @@ impl XattrIdTable {
         let first_block = *index
             .first()
             .expect("a table with id entries has at least one index position");
+        // The last id block ends within one stored block of the table, by the same bound.
         if let Some(&last) = index.last()
             && table_start - last > metadata_block_size + 2
         {
@@ -152,6 +174,10 @@ impl XattrIdTable {
         }))
     }
 
+    /// Finds the group of extended attributes that an inode's xattr index names.
+    ///
+    /// The index is bounds-checked against the header's count, and the group's reference must
+    /// land in the xattr data area before the first id block.
     pub(in squashfs) fn lookup(
         &self,
         xattr_index: u32,
@@ -202,10 +228,11 @@ impl XattrIdTable {
     }
 }
 
+/// One inode's run of xattr records in the data area.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct XattrGroup {
     entry_list_position: MetadataRef,
-    /// Holds the xattr data area's absolute start, which out-of-line references count from.
+    /// The xattr data area's absolute start, which out-of-line references count from.
     xattr_table_start: ImageOffset,
     entry_count: u32,
     stored_xattr_len: u32,
@@ -225,6 +252,8 @@ impl XattrGroup {
         self.entry_count
     }
 
+    /// Returns the stored byte length of the group's records, which counts toward the inode's
+    /// allocated sectors.
     pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
         self.stored_xattr_len
     }
@@ -268,42 +297,37 @@ fn copy_stored_bytes(
     Ok(())
 }
 
-/// Reads the entry header that opens the next record.
 fn next_entry_header(reader: &mut MetadataReader<'_>) -> Result<XattrEntryHeader> {
     let mut bytes = [0u8; size_of::<XattrEntryHeader>()];
     reader.read_exact(&mut bytes)?;
     Ok(XattrEntryHeader::decode(&bytes).expect("the entry header is four bytes"))
 }
 
-/// Reads the name that follows the entry header.
 fn next_entry_name(reader: &mut MetadataReader<'_>, header: &XattrEntryHeader) -> Result<Vec<u8>> {
     let mut name = vec![0u8; header.stored_name_len()];
     reader.read_exact(&mut name)?;
     Ok(name)
 }
 
-/// Reads the value header that introduces the value's stored bytes.
 fn next_value_header(reader: &mut MetadataReader<'_>) -> Result<XattrValueHeader> {
     let mut bytes = [0u8; size_of::<XattrValueHeader>()];
     reader.read_exact(&mut bytes)?;
     Ok(XattrValueHeader::decode(&bytes).expect("the value header is four bytes"))
 }
 
-/// Selects which prefixes a listing makes visible.
+/// The namespace decision a listing applies: which prefixes it makes visible.
 ///
 /// It keeps the namespace decision above this layer: the VFS passes one namespace
 /// per call, and a caller without `CAP_SYS_ADMIN` must not see `trusted.*`.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) enum XattrVisibility {
-    /// Shows `user.*` and `security.*` and hides `trusted.*`.
+    /// The visible namespaces when `trusted.*` is withheld: `user.*` and `security.*`.
     User,
-    /// Shows every prefix.
+    /// Every namespace is visible.
     Trusted,
 }
 
-/// Walks one inode's xattr group for a listing or a single value.
-///
-/// Holds the group's position, count, and data-area start, and borrows the mount's
+/// A walk over one inode's xattr group for a listing or a single value, borrowing the mount's
 /// metadata read path for one call, so no name or value outlives the call.
 pub(in squashfs) struct XattrGroupReader<'a> {
     group: XattrGroup,

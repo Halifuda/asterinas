@@ -23,6 +23,7 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// Eight entries, the same budget and the same CLOCK scan the metadata cache spends.
 const CACHED_BLOCK_LIMIT: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -125,12 +126,12 @@ impl Drop for FillGuard<'_> {
     }
 }
 
-/// Select the decoded-length rule a cache fill and a cache hit enforce.
+/// The decoded-length rule a cache fill and a cache hit enforce.
 #[derive(Clone, Copy, Debug)]
 enum ExpectedLength {
-    /// Accept only a block decoded to exactly the key's expected length.
+    /// A block decoded to exactly the key's expected length.
     Exact,
-    /// Accept a block not decoded past the key's expected length.
+    /// A block not decoded past the key's expected length.
     AtMost,
 }
 
@@ -169,17 +170,10 @@ impl DataCache {
         )
     }
 
-    /// Fetch a fragment block, whose decoded length may be shorter than the block size.
+    /// Fetches a fragment block, whose decoded length may be shorter than the block size.
     ///
-    /// The whole block is read and decompressed into a buffer of the mount's block size,
-    /// or copied whole when it is stored uncompressed; Squashfs compresses block by block,
-    /// so there is no partial decompression and only the decoded length may fall short.
-    /// The key's expected length is the mount's block size, so the entry keeps
-    /// whatever length the block decoded to; a reader checks its own slice against
-    /// that length rather than against the block size.
-    /// A zero stored length names no stored block: `fetch` asserts it away, and a
-    /// fragment entry that carried one is rejected before it reaches `fetch_fragment`.
-    /// Only the decoded-length rule differs from `fetch`; the fill and reclaim path is shared.
+    /// The whole block is read and decompressed, and the entry keeps whatever length it
+    /// decoded to; only the decoded-length rule differs from `fetch`.
     pub(in squashfs) fn fetch_fragment(
         &self,
         image: &Image,
@@ -250,7 +244,7 @@ impl DataCache {
             };
             if let Some(wait_queue) = filling_queue {
                 drop(inner);
-                // Return to the loop when this fill ends or another filler takes the key;
+                // The loop reattempts after this fill ends or another filler takes the key;
                 // waiting here again would sleep on a queue the new filler never wakes.
                 wait_queue.wait_until(|| {
                     let inner = self.inner.lock();

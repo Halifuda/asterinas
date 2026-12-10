@@ -22,16 +22,20 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// The bytes one id value occupies.
 const ID_VALUE_SIZE: usize = 4;
 
+/// The bytes one id index entry occupies.
 const ID_INDEX_ENTRY_SIZE: usize = 8;
 
+/// The id table: where the blocks of id values start, and how many values exist.
 pub(in squashfs) struct IdTable {
     index: Vec<ImageOffset>,
     count: u16,
 }
 
 impl IdTable {
+    /// Reads the id table at mount: the index, then the block positions it names.
     pub(in squashfs) fn load(image: &Image) -> Result<Self> {
         let super_block = image.super_block();
         let count = super_block.no_ids();
@@ -46,6 +50,8 @@ impl IdTable {
                 // table header at the image's end records where that area begins.
                 let mut header = [0u8; 8];
                 image.read_exact_at(start, &mut header)?;
+                // A table start is a bare position, so the eight bytes are one number
+                // rather than a record's fields.
                 let xattr_data_start = u64::from_le_bytes(header);
                 if xattr_data_start > super_block.stored_bytes() {
                     return_errno_with_message!(
@@ -79,6 +85,8 @@ impl IdTable {
                     "an id block starts at or after the id index table"
                 );
             }
+            // Consecutive id blocks lie at most one stored metadata block apart: a 2-byte
+            // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
             if let Some(previous) = previous
                 && (position <= previous || position - previous > METADATA_BLOCK_SIZE as u64 + 2)
             {
@@ -101,6 +109,7 @@ impl IdTable {
         Ok(Self { index, count })
     }
 
+    /// Returns the id value that an inode's id index names.
     pub(in squashfs) fn value(
         &self,
         index: u16,

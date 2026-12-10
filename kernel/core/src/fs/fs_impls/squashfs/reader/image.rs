@@ -18,6 +18,7 @@ use ostd::mm::VmIo;
 use super::super::format::superblock::{ImageOffset, SuperBlock};
 use crate::prelude::*;
 
+/// An opened image: the device, plus the superblock whose stored length bounds every read.
 pub(in squashfs) struct Image {
     device: Arc<dyn BlockDevice>,
     super_block: SuperBlock,

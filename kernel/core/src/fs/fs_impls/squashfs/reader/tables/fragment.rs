@@ -25,25 +25,25 @@ use super::super::{
 };
 use crate::prelude::*;
 
-/// State how many bytes one fragment index entry occupies on the image.
+/// The bytes one fragment index entry occupies on the image.
 const FRAGMENT_INDEX_ENTRY_SIZE: usize = size_of::<ImageOffset>();
 
-/// State how many fragment entries one metadata block holds.
+/// How many fragment entries one metadata block holds.
 const FRAGMENT_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / size_of::<FragmentEntry>();
 
-/// Hold the fragment index a mount reads once and the fragment count it covers.
+/// The fragment index a mount reads once, and the fragment count it covers.
 ///
 /// The index names the metadata blocks that hold the fragment entries;
 /// the count bounds the fragment indexes an inode may state.
 pub(in squashfs) struct FragmentTable {
-    /// Hold the absolute image position of each fragment metadata block.
+    /// The absolute image position of each fragment metadata block.
     index: Vec<ImageOffset>,
-    /// Hold the number of fragment entries the image states.
+    /// The number of fragment entries the image states.
     count: u32,
 }
 
 impl FragmentTable {
-    /// Read the fragment index at mount.
+    /// Reads the fragment index at mount.
     ///
     /// An image that states no fragments yields an empty table and reads nothing.
     pub(in squashfs) fn load(image: &Image) -> Result<Self> {
@@ -106,12 +106,12 @@ impl FragmentTable {
         Ok(Self { index, count })
     }
 
-    /// Return the number of fragment entries the image states.
+    /// Returns the number of fragment entries the image states.
     pub(in squashfs) fn count(&self) -> u32 {
         self.count
     }
 
-    /// Find the fragment block that one fragment index names.
+    /// Finds the fragment block that one fragment index names.
     ///
     /// The entry is read from the metadata block the index names,
     /// and its stored length and compression flag travel with the result.
@@ -157,21 +157,21 @@ impl FragmentTable {
     }
 }
 
-/// Describe the fragment block that one fragment entry names.
+/// The fragment block that one fragment entry names.
 ///
 /// The position is absolute in the image, and the stored length is not the decoded
 /// one: a fragment block decodes to at most the mount's block size.
 pub(in squashfs) struct FragmentBlockDescriptor {
-    /// Hold the absolute image position of the fragment block.
+    /// The absolute image position of the fragment block.
     block_position: ImageOffset,
-    /// Hold the number of bytes the fragment block occupies on the image.
+    /// The number of bytes the fragment block occupies on the image.
     stored_len: usize,
-    /// Say whether the stored bytes of the fragment block are uncompressed.
+    /// Whether the stored bytes of the fragment block are uncompressed.
     is_uncompressed: bool,
 }
 
 impl FragmentBlockDescriptor {
-    /// Load the block's decoded bytes into the mount's data cache.
+    /// Loads the block's decoded bytes into the mount's data cache.
     ///
     /// The whole fragment block is decompressed (or copied whole) and cached, and the
     /// caller slices it at `fragment_in_block_offset` plus the page's offset.

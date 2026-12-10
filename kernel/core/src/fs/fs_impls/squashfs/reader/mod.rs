@@ -12,7 +12,7 @@
 //! | `image` | [`Image`], the opened image and the bound every read obeys |
 //! | `metadata` | Metadata refs and reads that cross block boundaries |
 //! | `metadata_cache` | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
-//! | `tables` | The five tables and the one reader each: inode, directory, fragment, id, and xattr |
+//! | `tables` | The five tables, each with the reader that walks it |
 
 #![short_vis_path::add(squashfs)]
 

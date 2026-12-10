@@ -23,6 +23,7 @@ use super::{
 };
 use crate::prelude::*;
 
+/// One data block: where its bytes start and how many bytes a read expects.
 pub(in squashfs) struct DataBlockDescriptor {
     data_block_start: ImageOffset,
     stored_len: usize,
@@ -30,14 +31,14 @@ pub(in squashfs) struct DataBlockDescriptor {
     is_uncompressed: bool,
 }
 
-/// Classify a block list entry by how its block reaches the page cache.
+/// How one block list entry's block reaches the page cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in squashfs) enum DataBlockKind {
-    /// Hold a block whose entry is all zero bytes; it reads as zeros and never reaches the cache.
+    /// An all-zero entry: it reads as zeros and never reaches the cache.
     Sparse,
-    /// Hold a block that states stored bytes to fetch.
+    /// A block that states stored bytes to fetch.
     Stored,
-    /// Hold a block that states no stored bytes with the uncompressed bit set; it is malformed.
+    /// No stored bytes with the uncompressed bit set: the entry is malformed.
     ZeroLength,
 }
 
@@ -58,7 +59,7 @@ impl DataBlockDescriptor {
         self.is_uncompressed
     }
 
-    /// Classify the block from its stored length and uncompressed flag.
+    /// Returns the kind the block's stored length and uncompressed flag name.
     ///
     /// A zero stored length alone is not sparse: a zero length with the uncompressed
     /// bit set states a stored block of no bytes.
@@ -89,6 +90,7 @@ impl DataBlockDescriptor {
     }
 }
 
+/// A cursor over one file's block list, one entry per block.
 pub(in squashfs) struct BlockListCursor<'a> {
     reader: MetadataReader<'a>,
     data_block_position: ImageOffset,
@@ -134,8 +136,6 @@ impl<'a> BlockListCursor<'a> {
     }
 
     pub(in squashfs) fn next_block(&mut self) -> Result<Option<DataBlockDescriptor>> {
-        // Advance `data_block_position` by the stored length; the last entry uses
-        // the record's derived length, every earlier one the block size.
         if self.blocks_left == 0 {
             return Ok(None);
         }
@@ -145,6 +145,7 @@ impl<'a> BlockListCursor<'a> {
         let entry = BlockListEntry::decode(&bytes)
             .ok_or_else(|| Error::with_message(Errno::EIO, "the block list entry is invalid"))?;
 
+        // The last entry carries the file's tail; every earlier one is a whole block.
         let expected_len = if self.blocks_left == 1 {
             self.last_expected_len
         } else {

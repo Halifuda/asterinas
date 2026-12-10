@@ -28,98 +28,104 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Mask the file type bits a mode word must leave zero.
+/// The file type bits a mode word must leave zero.
 const S_IFMT: u16 = 0o170_000;
 
-/// Hold the byte count of one sector of a file's allocated space.
+/// The bytes in one sector of a file's allocated space.
 pub(in squashfs) const SECTOR_SIZE: u64 = 512;
 
-/// Shift a byte count down to whole sectors.
+/// The shift that turns a byte count down to whole sectors.
 pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
 
+/// An inode's decoded body, with the position where its variable-length part starts.
 #[derive(Clone)]
 pub(in squashfs) enum InodeBody {
+    /// A regular file's fixed body and where its block list starts.
     File {
+        /// The REG body.
         reg_inode: RegInode,
+        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
-    /// Hold an extended regular file's body and where its block list starts.
+    /// An extended regular file's body and where its block list starts.
     ExtendedFile {
-        /// Hold the LREG body.
+        /// The LREG body.
         lreg_inode: LRegInode,
-        /// Hold the position of the first block list entry.
+        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
+    /// A directory's fixed body.
     Dir {
+        /// The DIR body.
         dir_inode: DirInode,
     },
-    /// Hold an extended directory's body and where its index array starts.
+    /// An extended directory's body and where its index array starts.
     ExtendedDir {
-        /// Hold the LDIR body.
+        /// The LDIR body.
         ldir_inode: LDirInode,
-        /// Hold the position of the first index entry.
+        /// The position of the first index entry.
         index_position: MetadataRef,
     },
-    /// Hold a symbolic link's fixed body and where its target bytes begin.
+    /// A symbolic link's fixed body and where its target bytes begin.
     Symlink {
-        /// Hold the symlink body.
+        /// The symlink body.
         inode: SymlinkInode,
-        /// Hold the position of the first target byte.
+        /// The position of the first target byte.
         target_position: MetadataRef,
     },
-    /// Hold an extended symbolic link's fixed body and where its target bytes begin.
+    /// An extended symbolic link's fixed body, which is the same as a basic link's.
     ExtendedSymlink {
-        /// Hold the symlink body.
+        /// The symlink body.
         inode: SymlinkInode,
-        /// Hold the position of the first target byte.
+        /// The position of the first target byte.
         target_position: MetadataRef,
     },
-    /// Hold a block or character device's body.
+    /// A block or character device's body.
     Device {
-        /// Hold the device body.
+        /// The device body.
         inode: DeviceInode,
     },
-    /// Hold an extended block or character device's body.
+    /// An extended block or character device's body.
     ExtendedDevice {
-        /// Hold the extended device body.
+        /// The extended device body.
         inode: LDeviceInode,
     },
-    /// Hold a FIFO or socket's body.
+    /// A FIFO or socket's body.
     Ipc {
-        /// Hold the IPC body.
+        /// The IPC body.
         inode: IpcInode,
     },
-    /// Hold an extended FIFO or socket's body.
+    /// An extended FIFO or socket's body.
     ExtendedIpc {
-        /// Hold the extended IPC body.
+        /// The extended IPC body.
         inode: LIpcInode,
     },
 }
 
-/// Hold a regular file's body and where its block list starts.
+/// A regular file's body, in whichever of the two layouts the record uses.
 #[derive(Clone, Copy)]
 pub(in squashfs) enum FileBody<'a> {
-    /// Hold a basic regular file's body and block list position.
+    /// A basic regular file's body and block list position.
     Basic {
-        /// Hold the REG body.
+        /// The REG body.
         inode: &'a RegInode,
-        /// Hold the position of the first block list entry.
+        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
-    /// Hold an extended regular file's body and block list position.
+    /// An extended regular file's body and block list position.
     Extended {
-        /// Hold the LREG body.
+        /// The LREG body.
         inode: &'a LRegInode,
-        /// Hold the position of the first block list entry.
+        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
 }
 
-/// Count the sectors an extended file's data occupies.
+/// Counts the sectors an extended file's data occupies.
 ///
-/// Subtract `sparse` from `file_size` and add `SECTOR_SIZE - 1` before the shift with
-/// `wrapping_sub` and `wrapping_add`, so a sparse count above the file size wraps
-/// instead of rounding up.
+/// The computation subtracts `sparse` from `file_size` and adds `SECTOR_SIZE - 1` before
+/// the shift, with `wrapping_sub` and `wrapping_add`, so a sparse count above the file size
+/// wraps instead of rounding up.
 fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
     (file_size.wrapping_sub(sparse).wrapping_add(SECTOR_SIZE - 1) >> SECTOR_SHIFT) as usize
 }
@@ -223,19 +229,19 @@ impl FileBody<'_> {
     }
 }
 
-/// Hold a directory's body and, for an extended directory, its index position.
+/// A directory's body, with the extra index position an extended directory states.
 #[derive(Clone, Copy)]
 pub(in squashfs) enum DirBody<'a> {
-    /// Hold a basic directory's body.
+    /// A basic directory's body.
     Basic {
-        /// Hold the DIR body.
+        /// The DIR body.
         inode: &'a DirInode,
     },
-    /// Hold an extended directory's body and index position.
+    /// An extended directory's body and index position.
     Extended {
-        /// Hold the LDIR body.
+        /// The LDIR body.
         inode: &'a LDirInode,
-        /// Hold the position of the first index entry.
+        /// The position of the first index entry.
         index_position: MetadataRef,
     },
 }
@@ -250,6 +256,10 @@ impl DirBody<'_> {
     }
 }
 
+/// A decoded inode record: the header and the body its type word selects.
+///
+/// The variable-length parts the body points at, such as a block list or a symlink target,
+/// are not read here; the record keeps only the positions where they start.
 #[derive(Clone)]
 pub(in squashfs) struct InodeRecord {
     header: InodeHeader,
@@ -257,6 +267,13 @@ pub(in squashfs) struct InodeRecord {
 }
 
 impl InodeRecord {
+    /// Reads the header and the body that its type word selects, without reading any
+    /// variable-length part.
+    ///
+    /// The type word must name a known kind and the inode number must be non-zero; the mode
+    /// must not restate the type, and both id indexes must fit the id table. An extended file
+    /// must not state a negative size, and a symlink target must fit one page. Each failure
+    /// names the field it rejects; a truncated header or body fails at the read.
     pub(in squashfs) fn read(
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
@@ -378,7 +395,7 @@ impl InodeRecord {
         Ok(Self { header, body })
     }
 
-    /// Check the record's fragment index and file size against the mount's fragment table.
+    /// Checks the record's fragment index and file size against the mount's fragment table.
     ///
     /// A directory and a regular file without a fragment pass unchanged;
     /// a file whose size is a block-size multiple cannot also carry a fragment,
@@ -422,7 +439,7 @@ impl InodeRecord {
         }
 
         // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
-        // rather than at the first tail read (F-07/F-08).
+        // rather than at the first tail read.
         fragments.lookup(file.fragment_index(), image, metadata_cache, decompressor)?;
 
         Ok(())

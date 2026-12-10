@@ -21,6 +21,8 @@ use super::{
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// An image position: the position of a metadata block plus a byte offset inside that block's
+/// decompressed payload.
 pub(in squashfs) struct MetadataRef {
     block_position: ImageOffset,
     in_block_offset: usize,
@@ -90,6 +92,7 @@ impl MetadataRef {
     }
 }
 
+/// A reader over a metadata stream: it starts at one ref and keeps the ref it advanced to.
 pub(in squashfs) struct MetadataReader<'a> {
     image: &'a Image,
     cache: &'a MetadataCache,
