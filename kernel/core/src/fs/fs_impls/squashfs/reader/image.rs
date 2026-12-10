@@ -26,7 +26,7 @@ pub(in squashfs) struct Image {
 impl Image {
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Self> {
         // Read the record at position zero first; it states the bound every read obeys.
-        let mut bytes = vec![0u8; SuperBlock::SIZE];
+        let mut bytes = vec![0u8; size_of::<SuperBlock>()];
         device
             .read(0, &mut VmWriter::from(bytes.as_mut_slice()).to_fallible())
             .map_err(|_| Error::with_message(Errno::EIO, "the superblock could not be read"))?;

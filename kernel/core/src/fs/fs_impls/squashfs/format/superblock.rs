@@ -58,9 +58,6 @@ pub(in squashfs) struct SuperBlock {
 const_assert!(size_of::<SuperBlock>() == 96);
 
 impl SuperBlock {
-    /// State the width of the superblock on the image.
-    pub(in squashfs) const SIZE: usize = size_of::<Self>();
-
     pub(in squashfs) const MAGIC: u32 = 0x7371_7368;
 
     /// Cap the block log at the largest value the format allows.

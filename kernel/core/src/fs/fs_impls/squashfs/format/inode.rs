@@ -113,10 +113,8 @@ pub(in squashfs) struct InodeHeader {
 }
 
 impl InodeHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<InodeHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -159,12 +157,10 @@ pub(in squashfs) struct RegInode {
 }
 
 impl RegInode {
-    pub(in squashfs) const SIZE: usize = size_of::<RegInode>();
-
     pub(in squashfs) const NO_FRAGMENT_MARKER: u32 = 0xffff_ffff;
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -239,12 +235,9 @@ pub(in squashfs) struct LRegInode {
 }
 
 impl LRegInode {
-    /// Give the LREG body its forty bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<LRegInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -299,10 +292,8 @@ pub(in squashfs) struct DirInode {
 }
 
 impl DirInode {
-    pub(in squashfs) const SIZE: usize = size_of::<DirInode>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -356,12 +347,9 @@ pub(in squashfs) struct LDirInode {
 }
 
 impl LDirInode {
-    /// Give the LDIR body its twenty-four bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<LDirInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -421,12 +409,9 @@ pub(in squashfs) struct SymlinkInode {
 }
 
 impl SymlinkInode {
-    /// Give the symlink body its eight bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<SymlinkInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -458,12 +443,9 @@ pub(in squashfs) struct DeviceInode {
 }
 
 impl DeviceInode {
-    /// Give the device body its eight bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<DeviceInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -497,12 +479,9 @@ pub(in squashfs) struct LDeviceInode {
 }
 
 impl LDeviceInode {
-    /// Give the extended device body its twelve bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<LDeviceInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -538,12 +517,9 @@ pub(in squashfs) struct IpcInode {
 }
 
 impl IpcInode {
-    /// Give the IPC body its four bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<IpcInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -570,12 +546,9 @@ pub(in squashfs) struct LIpcInode {
 }
 
 impl LIpcInode {
-    /// Give the extended IPC body its eight bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<LIpcInode>();
-
-    /// Decodes the body from exactly `SIZE` bytes.
+    /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))

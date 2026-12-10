@@ -27,10 +27,8 @@ pub(in squashfs) struct DirHeader {
 }
 
 impl DirHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<DirHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -61,10 +59,8 @@ pub(in squashfs) struct DirEntryHeader {
 }
 
 impl DirEntryHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<DirEntryHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -106,12 +102,9 @@ pub(in squashfs) struct DirIndexEntryHeader {
 }
 
 impl DirIndexEntryHeader {
-    /// Give the header its twelve bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<DirIndexEntryHeader>();
-
-    /// Decodes the header from exactly `SIZE` bytes.
+    /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))

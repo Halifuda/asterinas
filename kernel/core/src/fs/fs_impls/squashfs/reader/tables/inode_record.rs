@@ -261,7 +261,7 @@ impl InodeRecord {
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
     ) -> Result<Self> {
-        let mut header_bytes = vec![0u8; InodeHeader::SIZE];
+        let mut header_bytes = vec![0u8; size_of::<InodeHeader>()];
         reader.read_exact(&mut header_bytes)?;
         let header =
             InodeHeader::decode(&header_bytes).expect("the header buffer is exactly its size");
@@ -281,7 +281,7 @@ impl InodeRecord {
 
         let body = match kind {
             InodeKind::File => {
-                let mut body_bytes = vec![0u8; RegInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<RegInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let reg_inode =
                     RegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
@@ -291,14 +291,14 @@ impl InodeRecord {
                 }
             }
             InodeKind::Dir => {
-                let mut body_bytes = vec![0u8; DirInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<DirInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let dir_inode =
                     DirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 InodeBody::Dir { dir_inode }
             }
             InodeKind::ExtendedFile => {
-                let mut body_bytes = vec![0u8; LRegInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<LRegInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let lreg_inode =
                     LRegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
@@ -312,7 +312,7 @@ impl InodeRecord {
                 }
             }
             InodeKind::ExtendedDir => {
-                let mut body_bytes = vec![0u8; LDirInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<LDirInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let ldir_inode =
                     LDirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
@@ -322,7 +322,7 @@ impl InodeRecord {
                 }
             }
             InodeKind::Symlink | InodeKind::ExtendedSymlink => {
-                let mut body_bytes = vec![0u8; SymlinkInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<SymlinkInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let inode =
                     SymlinkInode::decode(&body_bytes).expect("the body buffer is exactly its size");
@@ -346,28 +346,28 @@ impl InodeRecord {
                 }
             }
             InodeKind::BlockDevice | InodeKind::CharDevice => {
-                let mut body_bytes = vec![0u8; DeviceInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<DeviceInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let inode =
                     DeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 InodeBody::Device { inode }
             }
             InodeKind::ExtendedBlockDevice | InodeKind::ExtendedCharDevice => {
-                let mut body_bytes = vec![0u8; LDeviceInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<LDeviceInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let inode =
                     LDeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 InodeBody::ExtendedDevice { inode }
             }
             InodeKind::Fifo | InodeKind::Socket => {
-                let mut body_bytes = vec![0u8; IpcInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<IpcInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let inode =
                     IpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 InodeBody::Ipc { inode }
             }
             InodeKind::ExtendedFifo | InodeKind::ExtendedSocket => {
-                let mut body_bytes = vec![0u8; LIpcInode::SIZE];
+                let mut body_bytes = vec![0u8; size_of::<LIpcInode>()];
                 reader.read_exact(&mut body_bytes)?;
                 let inode =
                     LIpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");

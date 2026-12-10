@@ -124,7 +124,7 @@ impl<'a> DirCursor<'a> {
             let mut reader = MetadataReader::new(image, cache, decompressor, index_position);
             let mut selected: Option<(usize, u32)> = None;
             for _ in 0..usize::from(inode.index_count()) {
-                let mut header_bytes = vec![0u8; DirIndexEntryHeader::SIZE];
+                let mut header_bytes = vec![0u8; size_of::<DirIndexEntryHeader>()];
                 if reader.read_exact(&mut header_bytes).is_err() {
                     break;
                 }
@@ -239,19 +239,19 @@ impl<'a> DirCursor<'a> {
                     if self.remaining == 0 {
                         return Ok(None);
                     }
-                    if self.remaining < DirHeader::SIZE {
+                    if self.remaining < size_of::<DirHeader>() {
                         return self.on_damage(Error::with_message(
                             Errno::EIO,
                             "the directory content ends inside a run header",
                         ));
                     }
 
-                    let mut header_bytes = vec![0u8; DirHeader::SIZE];
+                    let mut header_bytes = vec![0u8; size_of::<DirHeader>()];
                     if let Err(error) = self.reader.read_exact(&mut header_bytes) {
                         return self.on_damage(error);
                     }
-                    self.remaining -= DirHeader::SIZE;
-                    self.consumed += DirHeader::SIZE;
+                    self.remaining -= size_of::<DirHeader>();
+                    self.consumed += size_of::<DirHeader>();
                     let header = DirHeader::decode(&header_bytes)
                         .expect("the header buffer is exactly its size");
 
@@ -268,19 +268,19 @@ impl<'a> DirCursor<'a> {
                 }
             };
 
-            if self.remaining < DirEntryHeader::SIZE {
+            if self.remaining < size_of::<DirEntryHeader>() {
                 return self.on_damage(Error::with_message(
                     Errno::EIO,
                     "the directory content ends inside an entry",
                 ));
             }
 
-            let mut entry_bytes = vec![0u8; DirEntryHeader::SIZE];
+            let mut entry_bytes = vec![0u8; size_of::<DirEntryHeader>()];
             if let Err(error) = self.reader.read_exact(&mut entry_bytes) {
                 return self.on_damage(error);
             }
-            self.remaining -= DirEntryHeader::SIZE;
-            self.consumed += DirEntryHeader::SIZE;
+            self.remaining -= size_of::<DirEntryHeader>();
+            self.consumed += size_of::<DirEntryHeader>();
             let entry_header =
                 DirEntryHeader::decode(&entry_bytes).expect("the entry buffer is exactly its size");
 

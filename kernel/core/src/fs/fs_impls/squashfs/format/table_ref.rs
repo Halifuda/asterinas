@@ -37,9 +37,6 @@ pub(in squashfs) struct TableRef {
 const_assert!(size_of::<TableRef>() == 8);
 
 impl TableRef {
-    /// Give the reference its eight bytes.
-    pub(in squashfs) const SIZE: usize = size_of::<Self>();
-
     /// The bits the packed word gives the in-block offset; the rest is the table offset.
     const IN_BLOCK_OFFSET_BITS: u32 = u16::BITS;
 

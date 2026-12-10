@@ -26,10 +26,10 @@ use super::super::{
 use crate::prelude::*;
 
 /// State how many bytes one fragment index entry occupies on the image.
-const FRAGMENT_INDEX_ENTRY_SIZE: usize = FragmentIndexEntry::SIZE;
+const FRAGMENT_INDEX_ENTRY_SIZE: usize = size_of::<ImageOffset>();
 
 /// State how many fragment entries one metadata block holds.
-const FRAGMENT_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / FragmentEntry::SIZE;
+const FRAGMENT_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / size_of::<FragmentEntry>();
 
 /// Hold the fragment index a mount reads once and the fragment count it covers.
 ///
@@ -57,7 +57,7 @@ impl FragmentTable {
         }
 
         // The index holds one 8-byte position per metadata block of fragment entries.
-        let fragment_entry_bytes = u64::from(count) * FragmentEntry::SIZE as u64;
+        let fragment_entry_bytes = u64::from(count) * size_of::<FragmentEntry>() as u64;
         let index_entries = fragment_entry_bytes.div_ceil(METADATA_BLOCK_SIZE as u64);
         let index_len = index_entries * FRAGMENT_INDEX_ENTRY_SIZE as u64;
 
@@ -129,7 +129,8 @@ impl FragmentTable {
 
         let entry_index = fragment_index as usize;
         let block_index = entry_index / FRAGMENT_ENTRIES_PER_BLOCK;
-        let in_block_offset = (entry_index % FRAGMENT_ENTRIES_PER_BLOCK) * FragmentEntry::SIZE;
+        let in_block_offset =
+            (entry_index % FRAGMENT_ENTRIES_PER_BLOCK) * size_of::<FragmentEntry>();
         let block_position = *self
             .index
             .get(block_index)
@@ -138,7 +139,7 @@ impl FragmentTable {
         let block = cache.fetch(image, block_position, decompressor)?;
         let entry_bytes = block
             .decoded_bytes()
-            .get(in_block_offset..in_block_offset + FragmentEntry::SIZE)
+            .get(in_block_offset..in_block_offset + size_of::<FragmentEntry>())
             .ok_or_else(|| {
                 Error::with_message(
                     Errno::EIO,

@@ -695,7 +695,7 @@ mod tests {
         // and the directory table right after the list's two metadata blocks.
         // The field offsets are the format's own, written out here so that this fixture
         // and the record's layout are two independent statements of the same contract.
-        let mut superblock = [0u8; SuperBlock::SIZE];
+        let mut superblock = [0u8; size_of::<SuperBlock>()];
         write_u32(&mut superblock, 0x00, SuperBlock::MAGIC);
         write_u32(&mut superblock, 0x04, 1);
         write_u32(&mut superblock, 0x08, 0);
@@ -721,7 +721,7 @@ mod tests {
         write_u64(&mut superblock, 0x58, u64::MAX);
 
         let mut bytes = vec![0u8; stored_bytes as usize];
-        bytes[..SuperBlock::SIZE].copy_from_slice(&superblock);
+        bytes[..size_of::<SuperBlock>()].copy_from_slice(&superblock);
 
         // Each metadata block stores its 8192-byte payload uncompressed, back to back.
         let header_word = (1u16 << 15) | METADATA_BLOCK_SIZE as u16;

@@ -12,8 +12,8 @@
 //!
 //! An inode names its attributes by an index into this table. A 16-byte header states the
 //! xattr data area's position and the entry count, then an array of 8-byte absolute
-//! positions names the metadata blocks that hold the `XattrIdEntry::SIZE`-byte id entries,
-//! `METADATA_BLOCK_SIZE / XattrIdEntry::SIZE` to a block.
+//! positions names the metadata blocks that hold the sixteen-byte id entries,
+//! `METADATA_BLOCK_SIZE / size_of::<XattrIdEntry>()` to a block.
 //! A superblock position of `NO_TABLE_START` means no table. Loading checks the header and
 //! index against each other and the image's stored length before any entry is read.
 
@@ -37,9 +37,9 @@ use super::super::{
 };
 use crate::prelude::*;
 
-const XATTR_INDEX_ENTRY_SIZE: usize = 8;
+const XATTR_INDEX_ENTRY_SIZE: usize = size_of::<ImageOffset>();
 
-const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / XattrIdEntry::SIZE;
+const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / size_of::<XattrIdEntry>();
 
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
@@ -63,7 +63,7 @@ impl XattrIdTable {
             return Ok(None);
         }
 
-        let mut header_bytes = vec![0u8; XattrIdTableHeader::SIZE];
+        let mut header_bytes = vec![0u8; size_of::<XattrIdTableHeader>()];
         image.read_exact_at(table_start, &mut header_bytes)?;
         let header = XattrIdTableHeader::decode(&header_bytes).ok_or_else(|| {
             Error::with_message(
@@ -76,7 +76,7 @@ impl XattrIdTable {
 
         // One index position per block of 16-byte id entries; the multiplication is 64-bit
         // so a large id count cannot wrap before the length is checked.
-        let id_entry_size = u64::try_from(XattrIdEntry::SIZE)
+        let id_entry_size = u64::try_from(size_of::<XattrIdEntry>())
             .expect("an id entry's size in bytes fits the image's offset type");
         let metadata_block_size = u64::try_from(METADATA_BLOCK_SIZE)
             .expect("a metadata block's size in bytes fits the image's offset type");
@@ -87,7 +87,7 @@ impl XattrIdTable {
 
         let index_start = table_start
             .checked_add(
-                u64::try_from(XattrIdTableHeader::SIZE)
+                u64::try_from(size_of::<XattrIdTableHeader>())
                     .expect("the header's size in bytes fits the image's offset type"),
             )
             .expect("the header read leaves the index inside the image");
@@ -171,12 +171,12 @@ impl XattrIdTable {
             .index
             .get(id_index / XATTR_ID_ENTRIES_PER_BLOCK)
             .expect("an xattr index below the count names a loaded block");
-        let in_block_offset = (id_index % XATTR_ID_ENTRIES_PER_BLOCK) * XattrIdEntry::SIZE;
+        let in_block_offset = (id_index % XATTR_ID_ENTRIES_PER_BLOCK) * size_of::<XattrIdEntry>();
         let entry_position = MetadataRef::new(block_position, in_block_offset)
             .expect("an id entry offset is below the decoded block");
 
         let mut reader = MetadataReader::new(image, cache, decompressor, entry_position);
-        let mut entry_bytes = [0u8; XattrIdEntry::SIZE];
+        let mut entry_bytes = [0u8; size_of::<XattrIdEntry>()];
         reader.read_exact(&mut entry_bytes)?;
         let entry = XattrIdEntry::decode(&entry_bytes).expect("an id entry is sixteen bytes");
 
@@ -270,7 +270,7 @@ fn copy_stored_bytes(
 
 /// Reads the entry header that opens the next record.
 fn next_entry_header(reader: &mut MetadataReader<'_>) -> Result<XattrEntryHeader> {
-    let mut bytes = [0u8; XattrEntryHeader::SIZE];
+    let mut bytes = [0u8; size_of::<XattrEntryHeader>()];
     reader.read_exact(&mut bytes)?;
     Ok(XattrEntryHeader::decode(&bytes).expect("the entry header is four bytes"))
 }
@@ -284,7 +284,7 @@ fn next_entry_name(reader: &mut MetadataReader<'_>, header: &XattrEntryHeader) -
 
 /// Reads the value header that introduces the value's stored bytes.
 fn next_value_header(reader: &mut MetadataReader<'_>) -> Result<XattrValueHeader> {
-    let mut bytes = [0u8; XattrValueHeader::SIZE];
+    let mut bytes = [0u8; size_of::<XattrValueHeader>()];
     reader.read_exact(&mut bytes)?;
     Ok(XattrValueHeader::decode(&bytes).expect("the value header is four bytes"))
 }
@@ -422,7 +422,7 @@ impl<'a> XattrGroupReader<'a> {
             }
 
             let (value_position, value_len) = if header.is_out_of_line() {
-                let mut reference_bytes = [0u8; XattrRef::SIZE];
+                let mut reference_bytes = [0u8; size_of::<XattrRef>()];
                 reader.read_exact(&mut reference_bytes)?;
                 let reference =
                     XattrRef::decode(&reference_bytes).expect("the reference is eight bytes");

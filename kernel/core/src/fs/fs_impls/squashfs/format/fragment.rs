@@ -40,9 +40,6 @@ pub(in squashfs) struct FragmentEntry {
 const_assert!(size_of::<FragmentEntry>() == 16);
 
 impl FragmentEntry {
-    /// State the width of one fragment entry on the image.
-    pub(in squashfs) const SIZE: usize = size_of::<Self>();
-
     /// Read one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
@@ -89,12 +86,9 @@ pub(in squashfs) struct FragmentIndexEntry {
 }
 
 impl FragmentIndexEntry {
-    /// State the width of one fragment index entry on the image.
-    pub(in squashfs) const SIZE: usize = size_of::<ImageOffset>();
-
     /// Read one fragment index entry from its eight image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<ImageOffset>() {
             return None;
         }
         let block_position =

@@ -35,8 +35,6 @@ const XATTR_SECURITY_PREFIX: &str = "security.";
 pub(in squashfs) struct XattrRef(TableRef);
 
 impl XattrRef {
-    pub(in squashfs) const SIZE: usize = TableRef::SIZE;
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         Some(Self(TableRef::decode(bytes)?))
     }
@@ -59,10 +57,8 @@ pub(in squashfs) struct XattrIdTableHeader {
 }
 
 impl XattrIdTableHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<XattrIdTableHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         let header = Self::from_bytes(bytes);
@@ -105,8 +101,6 @@ pub(in squashfs) struct XattrIdEntry {
 const_assert!(size_of::<XattrIdEntry>() == 16);
 
 impl XattrIdEntry {
-    pub(in squashfs) const SIZE: usize = size_of::<Self>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
             return None;
@@ -135,10 +129,8 @@ pub(in squashfs) struct XattrEntryHeader {
 }
 
 impl XattrEntryHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<XattrEntryHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
@@ -179,10 +171,8 @@ pub(in squashfs) struct XattrValueHeader {
 }
 
 impl XattrValueHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<XattrValueHeader>();
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
+        if bytes.len() != size_of::<Self>() {
             return None;
         }
         Some(Self::from_bytes(bytes))
