@@ -27,7 +27,7 @@ pub(in squashfs) struct DirHeader {
 }
 
 impl DirHeader {
-    pub(in squashfs) const SIZE: usize = 12;
+    pub(in squashfs) const SIZE: usize = size_of::<DirHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -49,7 +49,7 @@ impl DirHeader {
     }
 }
 
-const_assert!(size_of::<DirHeader>() == DirHeader::SIZE);
+const_assert!(size_of::<DirHeader>() == 12);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -61,7 +61,7 @@ pub(in squashfs) struct DirEntryHeader {
 }
 
 impl DirEntryHeader {
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = size_of::<DirEntryHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -87,7 +87,7 @@ impl DirEntryHeader {
     }
 }
 
-const_assert!(size_of::<DirEntryHeader>() == DirEntryHeader::SIZE);
+const_assert!(size_of::<DirEntryHeader>() == 8);
 
 /// Hold the fixed part of one directory index entry.
 ///
@@ -107,7 +107,7 @@ pub(in squashfs) struct DirIndexEntryHeader {
 
 impl DirIndexEntryHeader {
     /// Give the header its twelve bytes.
-    pub(in squashfs) const SIZE: usize = 12;
+    pub(in squashfs) const SIZE: usize = size_of::<DirIndexEntryHeader>();
 
     /// Decodes the header from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -133,4 +133,4 @@ impl DirIndexEntryHeader {
     }
 }
 
-const_assert!(size_of::<DirIndexEntryHeader>() == DirIndexEntryHeader::SIZE);
+const_assert!(size_of::<DirIndexEntryHeader>() == 12);

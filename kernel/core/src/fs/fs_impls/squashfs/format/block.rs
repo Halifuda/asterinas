@@ -27,7 +27,7 @@ pub(in squashfs) struct MetadataBlockHeader {
 }
 
 impl MetadataBlockHeader {
-    pub(in squashfs) const SIZE: usize = 2;
+    pub(in squashfs) const SIZE: usize = size_of::<u16>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -104,7 +104,7 @@ pub(in squashfs) struct BlockListEntry {
 }
 
 impl BlockListEntry {
-    pub(in squashfs) const SIZE: usize = 4;
+    pub(in squashfs) const SIZE: usize = size_of::<u32>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {

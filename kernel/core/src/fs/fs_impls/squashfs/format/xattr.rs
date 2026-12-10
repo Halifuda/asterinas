@@ -54,7 +54,7 @@ pub(in squashfs) struct XattrIdTableHeader {
 }
 
 impl XattrIdTableHeader {
-    pub(in squashfs) const SIZE: usize = 16;
+    pub(in squashfs) const SIZE: usize = size_of::<XattrIdTableHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -76,7 +76,7 @@ impl XattrIdTableHeader {
     }
 }
 
-const_assert!(size_of::<XattrIdTableHeader>() == XattrIdTableHeader::SIZE);
+const_assert!(size_of::<XattrIdTableHeader>() == 16);
 
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct XattrIdEntry {
@@ -161,7 +161,7 @@ pub(in squashfs) struct XattrEntryHeader {
 }
 
 impl XattrEntryHeader {
-    pub(in squashfs) const SIZE: usize = 4;
+    pub(in squashfs) const SIZE: usize = size_of::<XattrEntryHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -196,7 +196,7 @@ impl XattrEntryHeader {
     }
 }
 
-const_assert!(size_of::<XattrEntryHeader>() == XattrEntryHeader::SIZE);
+const_assert!(size_of::<XattrEntryHeader>() == 4);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -205,7 +205,7 @@ pub(in squashfs) struct XattrValueHeader {
 }
 
 impl XattrValueHeader {
-    pub(in squashfs) const SIZE: usize = 4;
+    pub(in squashfs) const SIZE: usize = size_of::<XattrValueHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -219,4 +219,4 @@ impl XattrValueHeader {
     }
 }
 
-const_assert!(size_of::<XattrValueHeader>() == XattrValueHeader::SIZE);
+const_assert!(size_of::<XattrValueHeader>() == 4);

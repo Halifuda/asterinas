@@ -104,7 +104,7 @@ pub(in squashfs) struct FragmentIndexEntry {
 
 impl FragmentIndexEntry {
     /// State the width of one fragment index entry on the image.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = size_of::<ImageOffset>();
 
     /// Read one fragment index entry from its eight image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {

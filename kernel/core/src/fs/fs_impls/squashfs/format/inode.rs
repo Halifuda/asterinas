@@ -126,7 +126,7 @@ pub(in squashfs) struct InodeHeader {
 }
 
 impl InodeHeader {
-    pub(in squashfs) const SIZE: usize = 16;
+    pub(in squashfs) const SIZE: usize = size_of::<InodeHeader>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -160,7 +160,7 @@ impl InodeHeader {
     }
 }
 
-const_assert!(size_of::<InodeHeader>() == InodeHeader::SIZE);
+const_assert!(size_of::<InodeHeader>() == 16);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -172,7 +172,7 @@ pub(in squashfs) struct RegInode {
 }
 
 impl RegInode {
-    pub(in squashfs) const SIZE: usize = 16;
+    pub(in squashfs) const SIZE: usize = size_of::<RegInode>();
 
     pub(in squashfs) const NO_FRAGMENT_MARKER: u32 = 0xffff_ffff;
 
@@ -225,7 +225,7 @@ impl RegInode {
     }
 }
 
-const_assert!(size_of::<RegInode>() == RegInode::SIZE);
+const_assert!(size_of::<RegInode>() == 16);
 
 /// Hold the LREG body's fixed-width fields in the image's order.
 ///
@@ -253,7 +253,7 @@ pub(in squashfs) struct LRegInode {
 
 impl LRegInode {
     /// Give the LREG body its forty bytes.
-    pub(in squashfs) const SIZE: usize = 40;
+    pub(in squashfs) const SIZE: usize = size_of::<LRegInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -299,7 +299,7 @@ impl LRegInode {
     }
 }
 
-const_assert!(size_of::<LRegInode>() == LRegInode::SIZE);
+const_assert!(size_of::<LRegInode>() == 40);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -312,7 +312,7 @@ pub(in squashfs) struct DirInode {
 }
 
 impl DirInode {
-    pub(in squashfs) const SIZE: usize = 16;
+    pub(in squashfs) const SIZE: usize = size_of::<DirInode>();
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
@@ -342,7 +342,7 @@ impl DirInode {
     }
 }
 
-const_assert!(size_of::<DirInode>() == DirInode::SIZE);
+const_assert!(size_of::<DirInode>() == 16);
 
 /// Hold the LDIR body's fixed-width fields in the image's order.
 ///
@@ -370,7 +370,7 @@ pub(in squashfs) struct LDirInode {
 
 impl LDirInode {
     /// Give the LDIR body its twenty-four bytes.
-    pub(in squashfs) const SIZE: usize = 24;
+    pub(in squashfs) const SIZE: usize = size_of::<LDirInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -416,7 +416,7 @@ impl LDirInode {
     }
 }
 
-const_assert!(size_of::<LDirInode>() == LDirInode::SIZE);
+const_assert!(size_of::<LDirInode>() == 24);
 
 /// Hold the fixed part of a symbolic link's body, before its target bytes.
 ///
@@ -435,7 +435,7 @@ pub(in squashfs) struct SymlinkInode {
 
 impl SymlinkInode {
     /// Give the symlink body its eight bytes.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = size_of::<SymlinkInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -456,7 +456,7 @@ impl SymlinkInode {
     }
 }
 
-const_assert!(size_of::<SymlinkInode>() == SymlinkInode::SIZE);
+const_assert!(size_of::<SymlinkInode>() == 8);
 
 /// Hold the fixed part of a block or character device's body.
 ///
@@ -472,7 +472,7 @@ pub(in squashfs) struct DeviceInode {
 
 impl DeviceInode {
     /// Give the device body its eight bytes.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = size_of::<DeviceInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -493,7 +493,7 @@ impl DeviceInode {
     }
 }
 
-const_assert!(size_of::<DeviceInode>() == DeviceInode::SIZE);
+const_assert!(size_of::<DeviceInode>() == 8);
 
 /// Hold the fixed part of an extended block or character device's body.
 ///
@@ -511,7 +511,7 @@ pub(in squashfs) struct LDeviceInode {
 
 impl LDeviceInode {
     /// Give the extended device body its twelve bytes.
-    pub(in squashfs) const SIZE: usize = 12;
+    pub(in squashfs) const SIZE: usize = size_of::<LDeviceInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -537,7 +537,7 @@ impl LDeviceInode {
     }
 }
 
-const_assert!(size_of::<LDeviceInode>() == LDeviceInode::SIZE);
+const_assert!(size_of::<LDeviceInode>() == 12);
 
 /// Hold the fixed part of a FIFO or socket's body.
 ///
@@ -552,7 +552,7 @@ pub(in squashfs) struct IpcInode {
 
 impl IpcInode {
     /// Give the IPC body its four bytes.
-    pub(in squashfs) const SIZE: usize = 4;
+    pub(in squashfs) const SIZE: usize = size_of::<IpcInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -568,7 +568,7 @@ impl IpcInode {
     }
 }
 
-const_assert!(size_of::<IpcInode>() == IpcInode::SIZE);
+const_assert!(size_of::<IpcInode>() == 4);
 
 /// Hold the fixed part of an extended FIFO or socket's body.
 ///
@@ -584,7 +584,7 @@ pub(in squashfs) struct LIpcInode {
 
 impl LIpcInode {
     /// Give the extended IPC body its eight bytes.
-    pub(in squashfs) const SIZE: usize = 8;
+    pub(in squashfs) const SIZE: usize = size_of::<LIpcInode>();
 
     /// Decodes the body from exactly `SIZE` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
@@ -605,4 +605,4 @@ impl LIpcInode {
     }
 }
 
-const_assert!(size_of::<LIpcInode>() == LIpcInode::SIZE);
+const_assert!(size_of::<LIpcInode>() == 8);

@@ -24,7 +24,7 @@ pub(super) struct TableRefEncoding {
 
 impl TableRefEncoding {
     /// Give the encoding its eight bytes.
-    pub(super) const SIZE: usize = 8;
+    pub(super) const SIZE: usize = size_of::<u64>();
 
     /// Start the in-block offset at the first byte.
     pub(super) const IN_BLOCK_OFFSET_POS: usize = 0;
