@@ -16,7 +16,7 @@ use aster_block::BlockDevice;
 use device_id::DeviceId;
 
 use super::{
-    format::{dir::MAX_NAME_LEN, superblock::SuperBlock},
+    format::{dir::MAX_NAME_LEN, inode::InodeRef, superblock::SuperBlock},
     fs_type::SQUASHFS_NAME,
     inode::SquashfsInode,
     inode_cache::InodeCache,
@@ -76,30 +76,13 @@ impl Squashfs {
         let fragments = FragmentTable::load(&image)?;
         let xattrs = XattrIdTable::load(&image)?;
 
-        let root_ref = MetadataRef::from_inode_ref(
+        let root = Self::read_checked_record_from(
+            &image,
+            &metadata_cache,
+            &decompressor,
+            &fragments,
+            &ids,
             image.super_block().root_inode(),
-            image.super_block().inode_table_start(),
-        )
-        .ok_or_else(|| {
-            Error::with_message(
-                Errno::EIO,
-                "the root inode reference lies past its metadata block",
-            )
-        })?;
-        let mut reader = MetadataReader::new(&image, &metadata_cache, &decompressor, root_ref);
-        let root = InodeRecord::read(&mut reader, image.super_block())?;
-        root.validate_fragment(&fragments, &image, &metadata_cache, &decompressor)?;
-        let _ = ids.value(
-            root.header().uid_index(),
-            &image,
-            &metadata_cache,
-            &decompressor,
-        )?;
-        let _ = ids.value(
-            root.header().gid_index(),
-            &image,
-            &metadata_cache,
-            &decompressor,
         )?;
 
         Ok(Arc::new_cyclic(|self_weak| Self {
@@ -117,6 +100,56 @@ impl Squashfs {
             fs_event_stats: FsEventSubscriberStats::new(),
             self_weak: self_weak.clone(),
         }))
+    }
+
+    /// Reads an inode record from this mount and checks the tables its fields name.
+    pub(in squashfs) fn read_checked_record(&self, reference: InodeRef) -> Result<InodeRecord> {
+        Self::read_checked_record_from(
+            self.image(),
+            self.metadata_cache(),
+            self.decompressor(),
+            self.fragments(),
+            self.ids(),
+            reference,
+        )
+    }
+
+    /// The same checked read, for callers that do not hold the mount yet.
+    ///
+    /// The caller passes every table, so that a record is checked against the mount that
+    /// serves it.
+    fn read_checked_record_from(
+        image: &Image,
+        metadata_cache: &MetadataCache,
+        decompressor: &Decompressor,
+        fragments: &FragmentTable,
+        ids: &IdTable,
+        reference: InodeRef,
+    ) -> Result<InodeRecord> {
+        let position =
+            MetadataRef::from_inode_ref(reference, image.super_block().inode_table_start())
+                .ok_or_else(|| {
+                    Error::with_message(
+                        Errno::EIO,
+                        "the inode reference lies past its metadata block",
+                    )
+                })?;
+        let mut reader = MetadataReader::new(image, metadata_cache, decompressor, position);
+        let record = InodeRecord::read(&mut reader, image.super_block())?;
+        record.validate_fragment(fragments, image, metadata_cache, decompressor)?;
+        let _ = ids.value(
+            record.header().uid_index(),
+            image,
+            metadata_cache,
+            decompressor,
+        )?;
+        let _ = ids.value(
+            record.header().gid_index(),
+            image,
+            metadata_cache,
+            decompressor,
+        )?;
+        Ok(record)
     }
 
     /// Return the id of the device the image was opened on.

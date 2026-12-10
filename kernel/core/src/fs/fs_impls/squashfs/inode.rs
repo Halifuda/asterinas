@@ -24,7 +24,6 @@ use super::{
         dir::{DirCursor, DirWalkMode},
         inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},
         meta_index::BlockListStart,
-        metadata::{MetadataReader, MetadataRef},
         xattr::{XattrGroupReader, XattrVisibility},
     },
 };
@@ -280,7 +279,6 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
-        let inode_table_start = fs.image().super_block().inode_table_start();
         let mut cursor = match self.dir_record() {
             DirBody::Basic { inode } => DirCursor::new(
                 fs.image(),
@@ -312,34 +310,7 @@ impl SquashfsInode {
                 return Ok(inode);
             }
 
-            let position = MetadataRef::from_inode_ref(entry.inode_ref(), inode_table_start)
-                .ok_or_else(|| {
-                    Error::with_message(
-                        Errno::EIO,
-                        "the inode reference lies past its metadata block",
-                    )
-                })?;
-            let mut reader =
-                MetadataReader::new(fs.image(), fs.metadata_cache(), fs.decompressor(), position);
-            let record = InodeRecord::read(&mut reader, fs.image().super_block())?;
-            record.validate_fragment(
-                fs.fragments(),
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )?;
-            let _ = fs.ids().value(
-                record.header().uid_index(),
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )?;
-            let _ = fs.ids().value(
-                record.header().gid_index(),
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )?;
+            let record = fs.read_checked_record(entry.inode_ref())?;
             // A bad xattr index makes the inode unusable here, as it does in stat and
             // the xattr paths, so a lookup by name fails with the same error.
             if let Some(xattr_table) = fs.xattrs()

@@ -22,34 +22,66 @@ use crate::prelude::*;
 
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
-/// Skip stored bytes in 512-byte chunks, so an image-stated length never sizes an
-/// allocation.
-fn skip_stored_bytes(reader: &mut MetadataReader<'_>, len: usize) -> Result<()> {
-    let mut chunk = [0u8; 512];
+/// Holds the chunk every stored-byte copy reads through.
+const STORED_COPY_CHUNK: usize = 512;
+
+/// Receives the bytes a stored-byte copy reads, or throws them away.
+enum StoredBytesSink<'w, 'a> {
+    Skip,
+    Writer(&'w mut VmWriter<'a>),
+}
+
+impl StoredBytesSink<'_, '_> {
+    fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        match self {
+            Self::Skip => Ok(()),
+            Self::Writer(writer) => {
+                writer.write_fallible(&mut VmReader::from(bytes))?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Copies stored bytes to the sink in 512-byte chunks.
+///
+/// A value length is 32 bits and may reach 4 GiB, so it never sizes an allocation; a name
+/// length is 16 bits and bounded by the entry header, so it may.
+fn copy_stored_bytes(
+    reader: &mut MetadataReader<'_>,
+    sink: &mut StoredBytesSink<'_, '_>,
+    len: usize,
+) -> Result<()> {
+    let mut chunk = [0u8; STORED_COPY_CHUNK];
     let mut remaining = len;
     while remaining > 0 {
-        let take = remaining.min(chunk.len());
+        let take = remaining.min(STORED_COPY_CHUNK);
         reader.read_exact(&mut chunk[..take])?;
+        sink.write(&chunk[..take])?;
         remaining -= take;
     }
     Ok(())
 }
 
-/// Copy stored bytes to the writer in 512-byte chunks.
-fn write_stored_bytes(
-    reader: &mut MetadataReader<'_>,
-    writer: &mut VmWriter,
-    len: usize,
-) -> Result<()> {
-    let mut chunk = [0u8; 512];
-    let mut remaining = len;
-    while remaining > 0 {
-        let take = remaining.min(chunk.len());
-        reader.read_exact(&mut chunk[..take])?;
-        writer.write_fallible(&mut VmReader::from(&chunk[..take]))?;
-        remaining -= take;
-    }
-    Ok(())
+/// Reads the entry header that opens the next record.
+fn next_entry_header(reader: &mut MetadataReader<'_>) -> Result<XattrEntryHeader> {
+    let mut bytes = [0u8; XattrEntryHeader::SIZE];
+    reader.read_exact(&mut bytes)?;
+    Ok(XattrEntryHeader::decode(&bytes).expect("the entry header is four bytes"))
+}
+
+/// Reads the name that follows the entry header.
+fn next_entry_name(reader: &mut MetadataReader<'_>, header: &XattrEntryHeader) -> Result<Vec<u8>> {
+    let mut name = vec![0u8; header.stored_name_len()];
+    reader.read_exact(&mut name)?;
+    Ok(name)
+}
+
+/// Reads the value header that introduces the value's stored bytes.
+fn next_value_header(reader: &mut MetadataReader<'_>) -> Result<XattrValueHeader> {
+    let mut bytes = [0u8; XattrValueHeader::SIZE];
+    reader.read_exact(&mut bytes)?;
+    Ok(XattrValueHeader::decode(&bytes).expect("the value header is four bytes"))
 }
 
 /// Selects which prefixes a listing makes visible.
@@ -111,13 +143,8 @@ impl<'a> XattrGroupReader<'a> {
         let mut total = 0;
 
         for _ in 0..self.group.entry_count() {
-            let mut header_bytes = [0u8; XattrEntryHeader::SIZE];
-            reader.read_exact(&mut header_bytes)?;
-            let header =
-                XattrEntryHeader::decode(&header_bytes).expect("the entry header is four bytes");
-
-            let mut name = vec![0u8; header.stored_name_len()];
-            reader.read_exact(&mut name)?;
+            let header = next_entry_header(&mut reader)?;
+            let name = next_entry_name(&mut reader, &header)?;
 
             if let Some(prefix) = header.prefix_name().filter(|_| !header.has_reserved_bits()) {
                 let visible = match visibility {
@@ -144,11 +171,12 @@ impl<'a> XattrGroupReader<'a> {
 
             // Both the skipped and the visible entries consume the value, or the next
             // entry would start inside it.
-            let mut value_header_bytes = [0u8; XattrValueHeader::SIZE];
-            reader.read_exact(&mut value_header_bytes)?;
-            let value_header = XattrValueHeader::decode(&value_header_bytes)
-                .expect("the value header is four bytes");
-            skip_stored_bytes(&mut reader, value_header.stored_value_len())?;
+            let value_header = next_value_header(&mut reader)?;
+            copy_stored_bytes(
+                &mut reader,
+                &mut StoredBytesSink::Skip,
+                value_header.stored_value_len(),
+            )?;
         }
 
         Ok(total)
@@ -171,25 +199,20 @@ impl<'a> XattrGroupReader<'a> {
         );
 
         for _ in 0..self.group.entry_count() {
-            let mut header_bytes = [0u8; XattrEntryHeader::SIZE];
-            reader.read_exact(&mut header_bytes)?;
-            let header =
-                XattrEntryHeader::decode(&header_bytes).expect("the entry header is four bytes");
-
-            let mut name = vec![0u8; header.stored_name_len()];
-            reader.read_exact(&mut name)?;
-
-            let mut value_header_bytes = [0u8; XattrValueHeader::SIZE];
-            reader.read_exact(&mut value_header_bytes)?;
-            let value_header = XattrValueHeader::decode(&value_header_bytes)
-                .expect("the value header is four bytes");
+            let header = next_entry_header(&mut reader)?;
+            let name = next_entry_name(&mut reader, &header)?;
+            let value_header = next_value_header(&mut reader)?;
 
             // The reserved bits do not hide an entry from this walk; only the prefix
             // and the bare name are compared.
             let matched =
                 header.prefix_name() == Some(prefix) && name.as_slice() == bare_name.as_bytes();
             if !matched {
-                skip_stored_bytes(&mut reader, value_header.stored_value_len())?;
+                copy_stored_bytes(
+                    &mut reader,
+                    &mut StoredBytesSink::Skip,
+                    value_header.stored_value_len(),
+                )?;
                 continue;
             }
 
@@ -213,10 +236,7 @@ impl<'a> XattrGroupReader<'a> {
                     self.decompressor,
                     position,
                 );
-                let mut value_bytes = [0u8; XattrValueHeader::SIZE];
-                value_reader.read_exact(&mut value_bytes)?;
-                let value_header =
-                    XattrValueHeader::decode(&value_bytes).expect("the value header is four bytes");
+                let value_header = next_value_header(&mut value_reader)?;
                 (value_reader.position(), value_header.stored_value_len())
             } else {
                 (reader.position(), value_header.stored_value_len())
@@ -238,7 +258,11 @@ impl<'a> XattrGroupReader<'a> {
                 self.decompressor,
                 value_position,
             );
-            write_stored_bytes(&mut value_reader, writer, value_len)?;
+            copy_stored_bytes(
+                &mut value_reader,
+                &mut StoredBytesSink::Writer(writer),
+                value_len,
+            )?;
             return Ok(value_len);
         }
 

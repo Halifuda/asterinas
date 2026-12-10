@@ -32,6 +32,8 @@ const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / XattrIdEntry::SI
 
 pub(in squashfs) struct XattrIdTable {
     index: Vec<ImageOffset>,
+    /// Holds the first id block's position, which bounds the xattr data area.
+    first_block: ImageOffset,
     xattr_table_start: ImageOffset,
     xattr_ids: u32,
 }
@@ -127,6 +129,7 @@ impl XattrIdTable {
 
         Ok(Some(Self {
             index,
+            first_block,
             xattr_table_start,
             xattr_ids,
         }))
@@ -164,12 +167,8 @@ impl XattrIdTable {
             MetadataRef::from_xattr_ref(entry.xattr(), self.xattr_table_start).ok_or_else(
                 || Error::with_message(Errno::EIO, "the xattr reference does not resolve"),
             )?;
-        let first_block = *self
-            .index
-            .first()
-            .expect("a table with id entries has at least one index position");
         if entry_list_position.block_position() < self.xattr_table_start
-            || entry_list_position.block_position() >= first_block
+            || entry_list_position.block_position() >= self.first_block
         {
             return_errno_with_message!(
                 Errno::EINVAL,

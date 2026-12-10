@@ -85,29 +85,16 @@ impl<'a> DirCursor<'a> {
         start: usize,
         mode: DirWalkMode,
     ) -> Result<Self> {
-        let position = MetadataRef::from_table_offset(
+        Self::from_offset(
+            image,
+            cache,
+            decompressor,
             inode.directory_table_offset(),
             inode.in_block_offset(),
-            image.super_block().directory_table_start(),
-        )
-        .ok_or_else(|| {
-            Error::with_message(
-                Errno::EIO,
-                "the directory offset is past its metadata block",
-            )
-        })?;
-        let content_len = usize::from(inode.stored_size_plus_dot_entries()).saturating_sub(3);
-
-        Ok(Self {
-            reader: MetadataReader::new(image, cache, decompressor, position),
-            remaining: content_len,
-            consumed: 0,
-            resume_at: start,
+            u32::from(inode.stored_size_plus_dot_entries()),
+            start,
             mode,
-            run_header: None,
-            run_entries_left: 0,
-            inodes: image.super_block().inodes(),
-        })
+        )
     }
 
     /// Returns a cursor that starts at the run the directory index selects.
@@ -120,24 +107,19 @@ impl<'a> DirCursor<'a> {
         start: usize,
         mode: DirWalkMode,
     ) -> Result<Self> {
-        let directory_table_start = image.super_block().directory_table_start();
-        let directory_position = MetadataRef::from_table_offset(
+        let mut cursor = Self::from_offset(
+            image,
+            cache,
+            decompressor,
             inode.directory_table_offset(),
             inode.in_block_offset(),
-            directory_table_start,
-        )
-        .ok_or_else(|| {
-            Error::with_message(
-                Errno::EIO,
-                "the directory offset is past its metadata block",
-            )
-        })?;
-        let content_len = (inode.stored_size_plus_dot_entries() as usize).saturating_sub(3);
+            inode.stored_size_plus_dot_entries(),
+            start,
+            mode,
+        )?;
 
-        let mut position = directory_position;
-        let mut consumed = 0;
-        let mut remaining = content_len;
         if start > 3 {
+            let directory_table_start = image.super_block().directory_table_start();
             let target = start - 3;
             let mut reader = MetadataReader::new(image, cache, decompressor, index_position);
             let mut selected: Option<(usize, u32)> = None;
@@ -172,26 +154,60 @@ impl<'a> DirCursor<'a> {
                         MetadataRef::new(block_position, in_block_offset)
                     });
                 if let Some(point) = point {
-                    consumed = index;
-                    remaining = content_len.saturating_sub(index);
-                    position = point;
+                    cursor.consumed = index;
+                    cursor.remaining = cursor.remaining.saturating_sub(index);
+                    cursor.reader = MetadataReader::new(image, cache, decompressor, point);
                     // A point whose directory data cannot be read ends the walk
                     // instead of failing it: the index declines to serve the seek.
-                    if remaining > 0
+                    if cursor.remaining > 0
                         && !cache
                             .fetch(image, point.block_position(), decompressor)
                             .is_ok_and(|block| block.contains_offset(point.in_block_offset()))
                     {
-                        remaining = 0;
+                        cursor.remaining = 0;
                     }
                 }
             }
         }
 
+        Ok(cursor)
+    }
+
+    /// Builds a cursor over a directory's content from the fields its inode states.
+    ///
+    /// The content is three bytes shorter than the stated length, which counts the `.` and `..`
+    /// names that the walk synthesizes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the inode states the two offsets, the caller states start and mode; bundling them would add a one-off struct"
+    )]
+    fn from_offset(
+        image: &'a Image,
+        cache: &'a MetadataCache,
+        decompressor: &'a Decompressor,
+        directory_table_offset: u32,
+        in_block_offset: u16,
+        stored_size_plus_dot_entries: u32,
+        start: usize,
+        mode: DirWalkMode,
+    ) -> Result<Self> {
+        let position = MetadataRef::from_table_offset(
+            directory_table_offset,
+            in_block_offset,
+            image.super_block().directory_table_start(),
+        )
+        .ok_or_else(|| {
+            Error::with_message(
+                Errno::EIO,
+                "the directory offset is past its metadata block",
+            )
+        })?;
+        let content_len = (stored_size_plus_dot_entries as usize).saturating_sub(3);
+
         Ok(Self {
             reader: MetadataReader::new(image, cache, decompressor, position),
-            remaining,
-            consumed,
+            remaining: content_len,
+            consumed: 0,
             resume_at: start,
             mode,
             run_header: None,
