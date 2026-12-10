@@ -13,10 +13,7 @@
 
 use ostd::const_assert;
 
-use super::{
-    superblock::ImageOffset,
-    table_ref::{TableRef, TableRefEncoding},
-};
+use super::{superblock::ImageOffset, table_ref::TableRef};
 use crate::prelude::Pod;
 
 /// The image's no-attribute marker in an inode's xattr index field.
@@ -81,28 +78,24 @@ impl InodeKind {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Name an inode by its table-relative offset and its offset in the metadata block.
+///
+/// The eight bytes are the shared reference's, so `size_of::<InodeRef>()` is the
+/// record's width; the 48-bit bound on the table offset belongs to
+/// [`TableRef::from_parts`].
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct InodeRef(TableRef);
 
 impl InodeRef {
     pub(in squashfs) const SIZE: usize = TableRef::SIZE;
 
-    /// Bound the table-relative offset to the 48 bits the image stores.
-    const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * TableRefEncoding::TABLE_OFFSET_WIDTH);
-
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        let reference = TableRef::decode(bytes)?;
-        Self::from_parts(reference.table_offset(), reference.in_block_offset())
+        Some(Self(TableRef::decode(bytes)?))
     }
 
     pub(in squashfs) fn from_parts(inode_table_offset: u64, in_block_offset: u16) -> Option<Self> {
-        if inode_table_offset >= Self::INODE_TABLE_OFFSET_LIMIT {
-            return None;
-        }
-        Some(Self(TableRef::from_parts(
-            inode_table_offset,
-            in_block_offset,
-        )))
+        TableRef::from_parts(inode_table_offset, in_block_offset).map(Self)
     }
 
     pub(in squashfs) fn inode_table_offset(&self) -> u64 {

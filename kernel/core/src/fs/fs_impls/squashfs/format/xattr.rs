@@ -26,7 +26,12 @@ pub(in squashfs) const XATTR_TRUSTED_PREFIX: &str = "trusted.";
 
 const XATTR_SECURITY_PREFIX: &str = "security.";
 
-#[derive(Clone, Copy, Debug)]
+/// Name an xattr id entry by its table-relative offset and its offset in the block.
+///
+/// The eight bytes are the shared reference's, so `size_of::<XattrRef>()` is the
+/// record's width; without that the id entry would not be sixteen bytes.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrRef(TableRef);
 
 impl XattrRef {
