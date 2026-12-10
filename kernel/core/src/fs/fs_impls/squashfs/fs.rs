@@ -20,17 +20,9 @@ use super::{
     fs_type::SQUASHFS_NAME,
     inode::SquashfsInode,
     inode_cache::InodeCache,
-    read::{
-        data_cache::DataCache,
-        decompress::{Decompressor, GZIP_COMPRESSION_ID},
-        fragment::FragmentTable,
-        id::IdTable,
-        image::Image,
-        inode_record::InodeRecord,
-        meta_index::MetaIndex,
-        metadata::{MetadataReader, MetadataRef},
-        metadata_cache::MetadataCache,
-        xattr::XattrIdTable,
+    reader::{
+        DataCache, Decompressor, FragmentTable, GZIP_COMPRESSION_ID, IdTable, Image, InodeRecord,
+        MetaIndex, MetadataCache, MetadataReader, MetadataRef, XattrIdTable,
     },
 };
 use crate::{

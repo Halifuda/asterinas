@@ -12,13 +12,13 @@
 
 use alloc::vec::Vec;
 
-use super::{
+use super::super::{
     super::format::{
         block::METADATA_BLOCK_SIZE,
         fragment::{FragmentEntry, FragmentIndexEntry},
         superblock::ImageOffset,
     },
-    data_cache::{BlockHold, DataCache},
+    data::data_cache::{BlockHold, DataCache},
     decompress::Decompressor,
     image::Image,
     metadata_cache::MetadataCache,

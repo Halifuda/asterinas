@@ -19,12 +19,9 @@ use ostd::mm::{VmIo, VmIoFill};
 use super::{
     format::{dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
-    read::{
-        block_list::{BlockListCursor, DataBlockKind},
-        dir::{DirCursor, DirWalkMode},
-        inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},
-        meta_index::BlockListStart,
-        xattr::{XattrGroupReader, XattrVisibility},
+    reader::{
+        BlockListCursor, BlockListStart, DataBlockKind, DirBody, DirCursor, DirWalkMode, InodeBody,
+        InodeRecord, SECTOR_SHIFT, XattrGroupReader, XattrVisibility,
     },
 };
 use crate::{

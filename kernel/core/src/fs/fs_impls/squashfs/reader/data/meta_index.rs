@@ -11,7 +11,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use super::{
+use super::super::{
     super::format::{
         block::{BlockListEntry, METADATA_BLOCK_SIZE},
         superblock::ImageOffset,
@@ -562,10 +562,12 @@ mod tests {
 
     use super::{
         super::{
-            super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
+            super::{
+                super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
+                decompress::GZIP_COMPRESSION_ID,
+            },
             block_list::{BlockListCursor, DataBlockDescriptor},
             data_cache::{BlockKey, DataCache},
-            decompress::GZIP_COMPRESSION_ID,
         },
         *,
     };

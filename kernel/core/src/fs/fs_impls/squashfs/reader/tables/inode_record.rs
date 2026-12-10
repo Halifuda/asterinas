@@ -2,7 +2,7 @@
 
 //! Reading an inode record out of the inode table.
 //!
-//! [`format::inode`](super::super::format::inode) decodes the fixed-width bodies; this
+//! [`format::inode`](super::super::super::format::inode) decodes the fixed-width bodies; this
 //! module follows the metadata stream from the position its caller resolved, reads the
 //! 16-byte header, and then the body the header's type word selects. Reading a record is
 //! also where an inode is first checked against the mount: its id indexes must fit the
@@ -11,18 +11,20 @@
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    super::format::{
-        inode::{
-            DeviceInode, DirInode, InodeHeader, InodeKind, IpcInode, LDeviceInode, LDirInode,
-            LIpcInode, LRegInode, NO_XATTR_INDEX, RegInode, SymlinkInode,
+    super::{
+        super::format::{
+            inode::{
+                DeviceInode, DirInode, InodeHeader, InodeKind, IpcInode, LDeviceInode, LDirInode,
+                LIpcInode, LRegInode, NO_XATTR_INDEX, RegInode, SymlinkInode,
+            },
+            superblock::{ImageOffset, SuperBlock},
         },
-        superblock::{ImageOffset, SuperBlock},
+        decompress::Decompressor,
+        image::Image,
+        metadata::{MetadataReader, MetadataRef},
+        metadata_cache::MetadataCache,
     },
-    decompress::Decompressor,
     fragment::FragmentTable,
-    image::Image,
-    metadata::{MetadataReader, MetadataRef},
-    metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
 

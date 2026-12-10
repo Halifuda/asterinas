@@ -19,7 +19,7 @@
 //! | [`impl_for_vfs`] | The `FileSystem`, `Inode`, and `FileOps` implementations |
 //! | [`inode`] | One inode's state and the page cache behind a regular file |
 //! | [`inode_cache`] | The per-mount inode cache that keeps one inode object per image record |
-//! | [`read`] | Reading the image, its metadata stream, and the records built on them |
+//! | [`reader`] | Reading the image, its metadata stream, and the records built on them |
 
 mod format;
 mod fs;
@@ -27,6 +27,6 @@ mod fs_type;
 mod impl_for_vfs;
 mod inode;
 mod inode_cache;
-mod read;
+mod reader;
 
 pub(in crate::fs::fs_impls) use self::fs_type::init;

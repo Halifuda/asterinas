@@ -18,7 +18,9 @@ use alloc::{
 
 use ostd::sync::WaitQueue;
 
-use super::{super::format::superblock::ImageOffset, decompress::Decompressor, image::Image};
+use super::super::{
+    super::format::superblock::ImageOffset, decompress::Decompressor, image::Image,
+};
 use crate::prelude::*;
 
 const CACHED_BLOCK_LIMIT: usize = 8;

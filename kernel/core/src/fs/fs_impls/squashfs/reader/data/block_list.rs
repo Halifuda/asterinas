@@ -11,13 +11,15 @@
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    super::format::{block::BlockListEntry, superblock::ImageOffset},
+    super::{
+        super::format::{block::BlockListEntry, superblock::ImageOffset},
+        decompress::Decompressor,
+        image::Image,
+        metadata::MetadataReader,
+        metadata_cache::MetadataCache,
+    },
     data_cache::{BlockHold, BlockKey, DataCache},
-    decompress::Decompressor,
-    image::Image,
     meta_index::{BlockListStart, MetaIndexPosition},
-    metadata::MetadataReader,
-    metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
 
