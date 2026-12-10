@@ -2,102 +2,11 @@
 
 //! Listing and fetching one inode's extended attributes from the xattr data area.
 //!
-//! An inode names its attributes through the xattr id table, and one id entry names
-//! a group: a starting position, a count, and the group's stored byte count.
-//! The group's records follow each other in the xattr data area until the count is
-//! used up, with no separator between them.
-//! This module walks that run twice, once to list names and once to find one name's
-//! value; both walks read through `MetadataReader` and keep no name or value after
-//! the call.
-//! The group facts come from `XattrGroup`, which the id table produced, so this
-//! module never looks up an id index itself.
-//! The count is the only bound on the walk: the image never cross-checks it against
-//! the group's stored bytes, so a count larger than the records runs to the metadata
-//! chain's end, where the read fails with `EIO`.
-//!
-//! # Listing
-//!
-//! ```text
-//! list(visibility, writer)
-//!   |
-//!   v
-//! size_query = writer.avail() == 0    // fixed once, before the first entry
-//!   |
-//!   v
-//! MetadataReader::new(group.entry_list_position())
-//!   |
-//!   v
-//! per entry, count = group.entry_count():
-//!   read 4 bytes -> entry header: type word | name length
-//!   read name length bytes -> the bare name
-//!   |
-//!   +- prefix outside 0..=2, or bits 9-15 set -> skip the name output
-//!   +- visibility User and prefix trusted. -> skip the name output
-//!   +- visibility Trusted -> user., trusted., and security. are all visible
-//!   +- visible entry -> length = prefix length + name length + 1
-//!   |    +- size_query -> add the length to the total, write nothing
-//!   |    +- length > writer.avail() -> ERANGE before the name is written
-//!   |    +- otherwise -> write prefix, name, NUL
-//!   |
-//!   v
-//! read 4 bytes -> value header: stored length   <-- both paths meet here
-//! skip stored length bytes -> the value, or the 8-byte out-of-line reference
-//!   ... side: skipped and visible entries read the value header and skip the
-//!              stored bytes alike, so the next entry stays aligned
-//!   ... side: the skip uses the stored length as stated; an out-of-line entry
-//!              states 8 so the next entry stays aligned
-//!   |
-//!   v
-//! return the bytes written, or the total length when nothing was written
-//! ```
-//!
-//! # Getting one value
-//!
-//! ```text
-//! get(full_name, writer)
-//!   |
-//!   v
-//! split the full name at its prefix: user. / trusted. / security.
-//!   |  the bare name is the rest of the full name
-//!   v
-//! per entry:
-//!   read 4 bytes -> entry header
-//!   read the name -> compare prefix and bare name byte for byte
-//!   |
-//!   +- no match -> skip the value header and stored bytes, read the next entry
-//!   +- match -> stop here, regardless of bits 9-15
-//!   |
-//!   v
-//! read 4 bytes -> value header: stored length
-//!   |
-//!   +- inline -> the value length is the stored length, then that many bytes follow
-//!   +- out-of-line (bit 8) -> ignore the stored length and read the next 8 bytes as
-//!      an XattrRef counted from the xattr data area's position:
-//!        MetadataRef::from_xattr_ref(reference, group.xattr_table_start())
-//!          -> None is bad image bytes -> EIO
-//!          -> MetadataReader at that position
-//!          -> 4-byte stored length, then that many value bytes
-//!   |
-//!   v
-//! writer.avail() == 0 -> return the value length, write nothing
-//! value length > writer.avail() -> ERANGE
-//! copy the value -> return its length
-//!   ... side: no entry matches -> ENODATA
-//! ```
-//!
-//! The image defines only the `user.`, `trusted.`, and `security.` prefixes.
-//! `system.` would reach this walk because the VFS accepts it, and with no handler
-//! in the image such a lookup would run out of entries and end in `ENODATA`.
-//! Linux returns `EOPNOTSUPP` at its handler lookup, so `get_xattr_impl` refuses
-//! `XattrNamespace::System` before this reader is asked.
-//! Any other prefix cannot name an entry through the VFS; if one reaches the walk
-//! anyway, no prefix matches and the walk ends in `ENODATA`.
-//! Reserved type bits do not hide an entry from the value lookup: the listing skips
-//! it, but the value lookup ignores bits 9-15: it compares the low 8 bits and the
-//! bare name, and reads bit 8 only to choose the value form.
-//!
-//! The reader borrows the image, one decompression handle, and the shared metadata
-//! cache for the length of one call; it holds no image of its own and caches nothing.
+//! An inode names a group through the xattr id table; the group's records follow each other
+//! in the data area until its entry count is used up, with no separator. This module walks
+//! that run twice, once to list names and once to find one name's value, reading through
+//! [`MetadataReader`] and keeping no name or value after the call. The count is the only
+//! bound: a count past the records runs to the chain's end, where the read fails with EIO.
 
 #![short_vis_path::add(squashfs)]
 
@@ -111,7 +20,6 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Users: XattrGroupReader::get.
 const XATTR_VALUE_LEN_LIMIT: usize = 1 << 31;
 
 /// Skip stored bytes in 512-byte chunks, so an image-stated length never sizes an

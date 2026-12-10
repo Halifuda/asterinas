@@ -2,65 +2,11 @@
 
 //! The inode the VFS sees, and the page cache behind a regular file.
 //!
-//! # Opening an inode
-//!
-//! ```text
-//! open(2)
-//!   |
-//!   v
-//! path resolution: lookup_child(name)
-//!   |
-//!   +- ... side: dentry cache hit plus revalidation -> reuse the dentry (no Squashfs work)
-//!   |
-//!   v
-//! SquashfsInode::lookup_impl(name)
-//!   |
-//!   v
-//! DirCursor::new(dir_inode, start = 3)   // skips the synthesized . and ..
-//!   |
-//!   v
-//! next_entry()
-//!   |
-//!   +- ... side: directory index i_count (a later increment) -> jump to the target block
-//!   +- ... side: sorted-name early exit -> stop on the first greater name (not implemented)
-//!   +- ... side: bad entry -> lookup and readdir both fail with EIO
-//!   |
-//!   v
-//! entry matched: InodeRef = <inode_table_offset, in_block_offset>, ino, kind
-//!   |  ino = the run header's first inode number + the entry's signed delta
-//!   |
-//!   v
-//! InodeCache::lookup(ino)
-//!   |
-//!   +- ... side: hit -> reuse the same inode object (flock and fsnotify state stay whole)
-//!   |
-//!   v
-//! MetadataRef::from_inode_ref(entry.inode_ref(), inode_table_start) -> MetadataReader::new
-//!   |
-//!   v
-//! InodeRecord::read(reader, &super_block)
-//!   |      +- inode table blocks come from MetadataCache (decompressed once)
-//!   v
-//! Arc::new_cyclic(SquashfsInode)
-//!   |
-//!   +- ... side: REG builds a PageCache(size, Weak<Self>); DIR builds none
-//!   |
-//!   v
-//! InodeCache::insert(ino) -> winning instance
-//!   |
-//!   v
-//! VFS builds the dentry and the file object; FileOps = SquashfsInode -> fd
-//!   ... side: readdir reuses DirCursor and resumes from the caller's offset
-//! ```
-//!
-//! A regular file's page cache is backed by the inode itself.
-//! Because the cache holds its inode weakly,
-//! a page fault that outlives the inode fails to upgrade,
-//! instead of keeping a dead inode alive.
-//! The rest of a page fault's path is drawn in [`super::read`].
-//!
-//! The `*_impl` methods here are what [`super::impl_for_vfs`] forwards to:
-//! each answer is a fact about this inode rather than about the image or the mount.
+//! A regular file's page cache is backed by the inode itself; because the cache holds its
+//! inode weakly, a page fault that outlives the inode fails to upgrade instead of keeping
+//! a dead inode alive.
+//! The `*_impl` methods here are what [`super::impl_for_vfs`] forwards to: each answer is
+//! a fact about this inode rather than about the image or the mount.
 
 #![short_vis_path::add(squashfs)]
 
@@ -97,7 +43,6 @@ use crate::{
     vm::page_cache::{LockedCachePage, PageCache, PageCacheBackend, Vmo},
 };
 
-/// Produced by: SquashfsInode::new. Users: InodeCache, impl_for_vfs.
 pub(in squashfs) struct SquashfsInode {
     record: InodeRecord,
     page_cache: Option<RwMutex<PageCache>>,
@@ -106,7 +51,6 @@ pub(in squashfs) struct SquashfsInode {
 }
 
 impl SquashfsInode {
-    /// Caller: fs::Squashfs::root_inode_impl, lookup_impl. Callee: PageCache::new_with_backend.
     pub(in squashfs) fn new(
         record: InodeRecord,
         fs: Weak<Squashfs>,
@@ -138,7 +82,6 @@ impl SquashfsInode {
         })
     }
 
-    /// Caller: SquashfsInode::read_page_async, size_impl. Callee: none.
     fn record(&self) -> &InodeRecord {
         &self.record
     }
@@ -148,15 +91,12 @@ impl SquashfsInode {
         self.record().dir()
     }
 
-    /// Caller: SquashfsInode::fs_impl, owner_impl, group_impl, metadata_impl.
-    /// Callee: Weak::upgrade.
     fn mount(&self) -> Arc<Squashfs> {
         self.fs
             .upgrade()
             .expect("the mount outlives every inode of it")
     }
 
-    /// Caller: Inode::size via impl_for_vfs. Callee: InodeRecord::file.
     pub(in squashfs) fn size_impl(&self) -> usize {
         match self.record().body() {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
@@ -176,13 +116,10 @@ impl SquashfsInode {
         }
     }
 
-    /// Caller: Inode::resize via impl_for_vfs. Callee: none.
     pub(in squashfs) fn resize_impl(&self, _new_size: usize) -> Result<()> {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::metadata via impl_for_vfs. Callee: InodeRecord::header, IdTable::value,
-    /// InodeRecord::xattr_index, XattrIdTable::lookup.
     pub(in squashfs) fn metadata_impl(&self) -> Result<Metadata> {
         let fs = self.mount();
         let size = self.size_impl();
@@ -245,12 +182,10 @@ impl SquashfsInode {
         })
     }
 
-    /// Caller: Inode::ino via impl_for_vfs. Callee: InodeRecord::inode_number.
     pub(in squashfs) fn ino_impl(&self) -> u64 {
         self.record().inode_number()
     }
 
-    /// Caller: Inode::type_ via impl_for_vfs. Callee: InodeRecord::kind.
     pub(in squashfs) fn type_impl(&self) -> InodeType {
         Self::vfs_inode_type(self.record().kind())
     }
@@ -268,17 +203,14 @@ impl SquashfsInode {
         }
     }
 
-    /// Caller: Inode::mode via impl_for_vfs. Callee: InodeRecord::header.
     pub(in squashfs) fn mode_impl(&self) -> Result<InodeMode> {
         Ok(InodeMode::from_bits_truncate(self.record().header().mode()))
     }
 
-    /// Caller: Inode::set_mode via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_mode_impl(&self, _mode: InodeMode) -> Result<()> {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::owner via impl_for_vfs. Callee: IdTable::value.
     pub(in squashfs) fn owner_impl(&self) -> Result<Uid> {
         let fs = self.mount();
         fs.ids()
@@ -291,12 +223,10 @@ impl SquashfsInode {
             .map(Uid::new)
     }
 
-    /// Caller: Inode::set_owner via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_owner_impl(&self, _uid: Uid) -> Result<()> {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::group via impl_for_vfs. Callee: IdTable::value.
     pub(in squashfs) fn group_impl(&self) -> Result<Gid> {
         let fs = self.mount();
         fs.ids()
@@ -309,44 +239,34 @@ impl SquashfsInode {
             .map(Gid::new)
     }
 
-    /// Caller: Inode::set_group via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_group_impl(&self, _gid: Gid) -> Result<()> {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::atime via impl_for_vfs. Callee: InodeRecord::header.
     pub(in squashfs) fn atime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
-    /// Caller: Inode::set_atime via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_atime_impl(&self, _time: Duration) {}
 
-    /// Caller: Inode::mtime via impl_for_vfs. Callee: InodeRecord::header.
     pub(in squashfs) fn mtime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
-    /// Caller: Inode::set_mtime via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_mtime_impl(&self, _time: Duration) {}
 
-    /// Caller: Inode::ctime via impl_for_vfs. Callee: InodeRecord::header.
     pub(in squashfs) fn ctime_impl(&self) -> Duration {
         Duration::from_secs(u64::from(self.record().header().mtime()))
     }
 
-    /// Caller: Inode::set_ctime via impl_for_vfs. Callee: none.
     pub(in squashfs) fn set_ctime_impl(&self, _time: Duration) {}
 
-    /// Caller: Inode::page_cache via impl_for_vfs. Callee: PageCache::as_vmo.
     pub(in squashfs) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
         self.page_cache
             .as_ref()
             .map(|page_cache| Arc::clone(page_cache.read().as_vmo()))
     }
 
-    /// Caller: Inode::lookup via impl_for_vfs. Callee: DirCursor::new, next_entry,
-    /// InodeRecord::read, xattr_index, XattrIdTable::lookup, InodeCache::insert.
     pub(in squashfs) fn lookup_impl(&self, name: &str) -> Result<Arc<dyn Inode>> {
         if !self.type_impl().is_directory() {
             return_errno_with_message!(Errno::ENOTDIR, "a file has no children");
@@ -445,7 +365,6 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::ENOENT, "the name is not in the directory");
     }
 
-    /// Caller: FileOps::readdir_at via impl_for_vfs. Callee: DirCursor::new, next_entry.
     pub(in squashfs) fn readdir_impl(
         &self,
         offset: usize,
@@ -519,7 +438,6 @@ impl SquashfsInode {
         Ok(current - offset)
     }
 
-    /// Caller: FileOps::read_at via impl_for_vfs. Callee: none.
     pub(in squashfs) fn read_at_impl(
         &self,
         offset: usize,
@@ -679,7 +597,6 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: FileOps::write_at via impl_for_vfs. Callee: none.
     pub(in squashfs) fn write_at_impl(
         &self,
         _offset: usize,
@@ -689,12 +606,10 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
     }
 
-    /// Caller: Inode::fs via impl_for_vfs. Callee: SquashfsInode::mount.
     pub(in squashfs) fn fs_impl(&self) -> Arc<dyn FileSystem> {
         self.mount()
     }
 
-    /// Caller: Inode::extension via impl_for_vfs. Callee: none.
     pub(in squashfs) fn extension_impl(&self) -> &Extension {
         &self.extension
     }
@@ -744,8 +659,6 @@ impl SquashfsInode {
 }
 
 impl PageCacheBackend for SquashfsInode {
-    /// Caller: the page cache. Callee: SquashfsInode::record, BlockListCursor::new,
-    /// FileBody::fragment_index, MetaIndex::position, InodeRecord::file, DataBlockDescriptor::load.
     fn read_page_async(
         &self,
         idx: usize,
@@ -840,7 +753,6 @@ impl PageCacheBackend for SquashfsInode {
         Ok(())
     }
 
-    /// Caller: the page cache. Callee: none.
     fn write_page_async(
         &self,
         _idx: usize,

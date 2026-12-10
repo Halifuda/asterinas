@@ -17,13 +17,10 @@ use crate::{
     prelude::*,
 };
 
-/// Users: SquashfsType::name.
 pub(super) const SQUASHFS_NAME: &str = "squashfs";
 
-/// Produced by: SQUASHFS_TYPE. Users: registry::register.
 pub(super) struct SquashfsType;
 
-/// Users: fs_type::init.
 pub(super) static SQUASHFS_TYPE: SquashfsType = SquashfsType;
 
 impl FsType for SquashfsType {
@@ -47,7 +44,6 @@ impl FsType for SquashfsType {
     }
 }
 
-/// Caller: fs_impls::init. Callee: registry::register.
 pub(in crate::fs::fs_impls) fn init() {
     registry::register(&SQUASHFS_TYPE).unwrap();
 }

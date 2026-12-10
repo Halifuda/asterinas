@@ -2,32 +2,11 @@
 
 //! A regular file's block list and the data blocks it names.
 //!
-//! A regular file's data is not described by a table of extents;
-//! it is described by a list of per-block lengths that follows the inode record.
-//! The list holds one 4-byte entry per block,
-//! its length follows from the file size and the mount's block size,
-//! and it can span more than one metadata block,
-//! so the list is read forward from a position rather than indexed.
-//!
-//! The first data block sits at the record's stated image position;
-//! each later block sits right after the previous one.
-//! A block whose word is all zero bytes is sparse: it occupies no image bytes and reads
-//! as zeros.
-//! A zero stored length with the uncompressed bit set is not sparse;
-//! it names a stored block of no bytes, which cannot be read.
-//!
-//! Reading one block is also where the image's two halves meet:
-//! the entry says how many bytes to fetch,
-//! and the block size says how many bytes are expected back.
-//! Only a file's last data block may be expected to decode to less than the block
-//! size; every block must decode to exactly its expected length.
-//!
-//! A reader never takes a block's bytes from the image directly:
-//! [`DataBlockDescriptor::load`] takes the mount's hold on the block's decoded bytes from
-//! the data cache, which reads and decodes a key once while its entry stays
-//! resident.
-//! A sparse block has no stored bytes, so it never reaches the cache and its pages
-//! are zeroed instead; a zero-length stored block is refused before the cache.
+//! A file's data is a list of per-block lengths that follows its inode record, one 4-byte
+//! entry per block, possibly spanning metadata blocks. The first block sits at the record's
+//! stated position and each later one right after the previous; an all-zero entry is
+//! sparse, and a zero length with the uncompressed bit set is EIO.
+//! Blocks are read through [`DataBlockDescriptor::load`], never from the image directly.
 
 #![short_vis_path::add(squashfs)]
 
@@ -42,7 +21,6 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Produced by: BlockListCursor::next_block. Users: inode::read_page_async.
 pub(in squashfs) struct DataBlockDescriptor {
     data_block_start: ImageOffset,
     stored_len: usize,
@@ -62,22 +40,18 @@ pub(in squashfs) enum DataBlockKind {
 }
 
 impl DataBlockDescriptor {
-    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         self.data_block_start
     }
 
-    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn stored_len(&self) -> usize {
         self.stored_len
     }
 
-    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn expected_len(&self) -> usize {
         self.expected_len
     }
 
-    /// Caller: DataBlockDescriptor::load. Callee: none.
     pub(in squashfs) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
     }
@@ -96,7 +70,6 @@ impl DataBlockDescriptor {
         }
     }
 
-    /// Caller: inode::read_page_async. Callee: DataCache::fetch.
     pub(in squashfs) fn load<'c>(
         &self,
         cache: &'c DataCache,
@@ -114,7 +87,6 @@ impl DataBlockDescriptor {
     }
 }
 
-/// Produced by: BlockListCursor::new. Users: inode::read_page_async.
 pub(in squashfs) struct BlockListCursor<'a> {
     reader: MetadataReader<'a>,
     data_block_position: ImageOffset,
@@ -124,8 +96,6 @@ pub(in squashfs) struct BlockListCursor<'a> {
 }
 
 impl<'a> BlockListCursor<'a> {
-    /// Caller: inode::read_page_async. Callee: MetaIndexPosition::block_list_position,
-    /// MetadataReader::new.
     pub(in squashfs) fn new(
         image: &'a Image,
         cache: &'a MetadataCache,
@@ -161,7 +131,6 @@ impl<'a> BlockListCursor<'a> {
         }
     }
 
-    /// Caller: inode::read_page_async. Callee: BlockListEntry::decode.
     pub(in squashfs) fn next_block(&mut self) -> Result<Option<DataBlockDescriptor>> {
         // Advance `data_block_position` by the stored length; the last entry uses
         // the record's derived length, every earlier one the block size.

@@ -2,17 +2,10 @@
 
 //! Where the mount's decompression lives.
 //!
-//! A Squashfs image stores its blocks compressed, and every block is independent of its neighbours:
-//! a reader can ask for one block's decompressed bytes without having read the block before it.
-//! The readers need one operation:
-//! a mount-wide handle turns a stored block into the bytes it was written from.
-//!
-//! The mount decompresses gzip blocks with `miniz_oxide`:
-//! each block's payload is a complete zlib stream with its own header and checksum,
-//! so no state survives from one block to the next.
-//! The value keeps the image's own compression id
-//! and offers the one operation above;
-//! nothing else about the codec leaks into this module.
+//! A Squashfs image stores every block independently, so a reader needs one operation: a
+//! mount-wide handle that turns a stored block into the bytes it was written from. This
+//! mount decompresses gzip blocks with `miniz_oxide`; each payload is a complete zlib
+//! stream, and nothing else about the codec leaks into this module.
 
 #![short_vis_path::add(squashfs)]
 
@@ -29,18 +22,15 @@ use crate::prelude::*;
 /// its reader instead of being decompressed.
 pub(in squashfs) const GZIP_COMPRESSION_ID: u16 = 1;
 
-/// Owner: fs::Squashfs. Users: MetadataCache::fetch, DataCache::fetch.
 pub(in squashfs) struct Decompressor {
     compression_id: u16,
 }
 
 impl Decompressor {
-    /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new(compression_id: u16) -> Self {
         Self { compression_id }
     }
 
-    /// Caller: MetadataCache::fetch, DataCache::fetch. Callee: none.
     pub(in squashfs) fn decompress(&self, stored: &[u8], out: &mut [u8]) -> Result<usize> {
         debug_assert!(
             self.compression_id == GZIP_COMPRESSION_ID,

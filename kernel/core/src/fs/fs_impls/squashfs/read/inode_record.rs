@@ -2,23 +2,11 @@
 
 //! Reading an inode record out of the inode table.
 //!
-//! [`format::inode`](super::super::format::inode) decodes the fixed-width records the image states,
-//! and nothing more:
-//! it turns the bytes of a header or a body into a value,
-//! and knows nothing of the stream around them.
-//! This module assembles those records into one [`InodeRecord`]:
-//! it follows the metadata stream from the position its caller resolved,
-//! reads the 16-byte header every inode has,
-//! and then reads the body the header's type word selects.
-//! The body's width is what decides where the record's variable-length tail,
-//! the block list of a regular file, the index array of an extended directory,
-//! or a symbolic link's target bytes, begins; nothing separates them on the image.
-//!
-//! Reading a record is also the first place an inode is checked against the mount:
-//! the id indexes it carries have to fit the id table the mount loaded,
-//! and the permission bits must not restate the type the type word already names.
-//! The resulting value is the `InodeRecord` the rest of the mount carries,
-//! already validated against the superblock the mount accepted.
+//! [`format::inode`](super::super::format::inode) decodes the fixed-width bodies; this
+//! module follows the metadata stream from the position its caller resolved, reads the
+//! 16-byte header, and then the body the header's type word selects. Reading a record is
+//! also where an inode is first checked against the mount: its id indexes must fit the
+//! loaded id table, and its mode must not restate the type word.
 
 #![short_vis_path::add(squashfs)]
 
@@ -41,14 +29,10 @@ use crate::prelude::*;
 /// Mask the file type bits a mode word must leave zero.
 const S_IFMT: u16 = 0o170_000;
 
-/// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
 #[derive(Clone)]
 pub(in squashfs) enum InodeBody {
-    /// Owner: InodeBody. Users: InodeRecord::file.
     File {
-        /// Owner: InodeBody. Users: InodeRecord::file.
         reg_inode: RegInode,
-        /// Owner: InodeBody. Users: InodeRecord::file.
         block_list_position: MetadataRef,
     },
     /// Hold an extended regular file's body and where its block list starts.
@@ -58,9 +42,7 @@ pub(in squashfs) enum InodeBody {
         /// Hold the position of the first block list entry.
         block_list_position: MetadataRef,
     },
-    /// Owner: InodeBody. Users: InodeRecord::body.
     Dir {
-        /// Owner: InodeBody. Users: InodeRecord::body.
         dir_inode: DirInode,
     },
     /// Hold an extended directory's body and where its index array starts.
@@ -257,7 +239,6 @@ impl DirBody<'_> {
     }
 }
 
-/// Produced by: InodeRecord::read. Users: SquashfsInode, fs::Squashfs.
 #[derive(Clone)]
 pub(in squashfs) struct InodeRecord {
     header: InodeHeader,
@@ -265,10 +246,6 @@ pub(in squashfs) struct InodeRecord {
 }
 
 impl InodeRecord {
-    /// Caller: fs::Squashfs::open, SquashfsInode::lookup_impl. Callee: InodeHeader::decode,
-    /// RegInode::decode, LRegInode::decode, DirInode::decode, LDirInode::decode,
-    /// SymlinkInode::decode, DeviceInode::decode, LDeviceInode::decode, IpcInode::decode,
-    /// LIpcInode::decode, InodeKind::from_inode_type.
     pub(in squashfs) fn read(
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
@@ -440,18 +417,14 @@ impl InodeRecord {
         Ok(())
     }
 
-    /// Caller: SquashfsInode::metadata_impl, mode_impl, atime_impl, mtime_impl,
-    /// ctime_impl. Callee: none.
     pub(in squashfs) fn header(&self) -> &InodeHeader {
         &self.header
     }
 
-    /// Caller: SquashfsInode::type_impl. Callee: none.
     pub(in squashfs) fn body(&self) -> &InodeBody {
         &self.body
     }
 
-    /// Caller: SquashfsInode::read_page_async, size_impl. Callee: none.
     pub(in squashfs) fn file(&self) -> FileBody<'_> {
         let file = match &self.body {
             InodeBody::File {
@@ -576,14 +549,11 @@ impl InodeRecord {
         Ok(index.filter(|index| *index != u32::MAX))
     }
 
-    /// Caller: SquashfsInode::type_impl. Callee: InodeHeader::inode_type.
     pub(in squashfs) fn kind(&self) -> InodeKind {
         InodeKind::from_inode_type(self.header.inode_type())
             .expect("the type word was checked when the record was read")
     }
 
-    /// Caller: SquashfsInode::ino_impl, fs::Squashfs::root_inode_impl.
-    /// Callee: InodeHeader::inode_number.
     pub(in squashfs) fn inode_number(&self) -> u64 {
         u64::from(self.header.inode_number())
     }

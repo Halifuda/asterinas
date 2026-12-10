@@ -2,22 +2,11 @@
 
 //! The metadata ref and the reads that cross a metadata stream.
 //!
-//! The inode table, the directory table, and the index tables are separate streams,
-//! each a chain of metadata blocks laid end to end.
-//! A [`MetadataRef`] is the pair the format uses everywhere:
-//! the image position of a block plus a byte offset inside its decompressed payload.
-//! Because blocks differ in stored length,
-//! a byte offset in the stream cannot be turned into a position by arithmetic;
-//! a reader walks block by block, and this module owns that walk.
-//!
-//! Every offset the image states relative to a table is resolved here,
-//! against that table's image position: the 32-bit ones through
-//! [`MetadataRef::from_table_offset`], the 48-bit inode reference through
-//! [`MetadataRef::from_inode_ref`].
-//! The 48-bit xattr reference resolves the same way through
-//! [`MetadataRef::from_xattr_ref`], against the xattr data area's position.
-//! All three add the table's position once and leave the block-offset bound to
-//! [`MetadataRef::new`].
+//! A [`MetadataRef`] is an image position of a block plus a byte offset inside its
+//! decompressed payload. Because blocks differ in stored length, an offset in the stream
+//! cannot be turned into a position by arithmetic, so a reader walks block by block.
+//! Offsets the image states relative to a table are resolved here against that table's
+//! image position; the stream walk itself lives in [`MetadataReader`].
 
 #![short_vis_path::add(squashfs)]
 
@@ -31,8 +20,6 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Produced by: MetadataRef::new, from_inode_ref, from_table_offset, from_xattr_ref.
-/// Users: MetadataReader, BlockListStart.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in squashfs) struct MetadataRef {
     block_position: ImageOffset,
@@ -40,7 +27,6 @@ pub(in squashfs) struct MetadataRef {
 }
 
 impl MetadataRef {
-    /// Caller: MetadataRef::from_relative, XattrIdTable::lookup. Callee: none.
     pub(super) fn new(block_position: ImageOffset, in_block_offset: usize) -> Option<Self> {
         if in_block_offset >= METADATA_BLOCK_SIZE {
             return None;
@@ -52,8 +38,6 @@ impl MetadataRef {
         })
     }
 
-    /// Caller: MetadataRef::from_inode_ref, from_table_offset, from_xattr_ref.
-    /// Callee: MetadataRef::new.
     fn from_relative(
         relative_offset: u64,
         in_block_offset: u16,
@@ -63,8 +47,6 @@ impl MetadataRef {
         Self::new(block_position, usize::from(in_block_offset))
     }
 
-    /// Caller: fs::Squashfs::open, SquashfsInode::lookup_impl.
-    /// Callee: MetadataRef::from_relative.
     pub(in squashfs) fn from_inode_ref(
         reference: &InodeRef,
         inode_table_start: ImageOffset,
@@ -76,7 +58,6 @@ impl MetadataRef {
         )
     }
 
-    /// Caller: DirCursor::new, MetaEntry::position. Callee: MetadataRef::from_relative.
     pub(super) fn from_table_offset(
         table_relative_offset: u32,
         in_block_offset: u16,
@@ -89,7 +70,6 @@ impl MetadataRef {
         )
     }
 
-    /// Caller: XattrIdTable::lookup. Callee: MetadataRef::from_relative.
     pub(super) fn from_xattr_ref(
         reference: &XattrRef,
         xattr_table_start: ImageOffset,
@@ -101,18 +81,15 @@ impl MetadataRef {
         )
     }
 
-    /// Caller: MetadataReader::read_exact, MetaEntry::record. Callee: none.
     pub(super) fn block_position(&self) -> ImageOffset {
         self.block_position
     }
 
-    /// Caller: MetadataReader::read_exact, MetaEntry::record. Callee: none.
     pub(super) fn in_block_offset(&self) -> usize {
         self.in_block_offset
     }
 }
 
-/// Produced by: MetadataReader::new. Users: InodeRecord::read, DirCursor, BlockListCursor.
 pub(in squashfs) struct MetadataReader<'a> {
     image: &'a Image,
     cache: &'a MetadataCache,
@@ -121,7 +98,6 @@ pub(in squashfs) struct MetadataReader<'a> {
 }
 
 impl<'a> MetadataReader<'a> {
-    /// Caller: InodeRecord::read, DirCursor::new, BlockListCursor::new. Callee: none.
     pub(in squashfs) fn new(
         image: &'a Image,
         cache: &'a MetadataCache,
@@ -136,13 +112,10 @@ impl<'a> MetadataReader<'a> {
         }
     }
 
-    /// Caller: DirCursor::position, BlockListCursor::new. Callee: none.
     pub(super) fn position(&self) -> MetadataRef {
         self.position
     }
 
-    /// Caller: InodeRecord::read, DirCursor::next_entry, MetaIndexClaim::fill.
-    /// Callee: MetadataCache::fetch.
     pub(super) fn read_exact(&mut self, out: &mut [u8]) -> Result<()> {
         // A block that runs out continues at the next stored block; there is no padding.
         let mut remaining = out;

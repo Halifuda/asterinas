@@ -2,19 +2,12 @@
 
 //! The fragment entry that describes a fragment block, and the index entry that names it.
 //!
-//! A regular file's tail, the bytes past its last full data block, is not stored in
-//! the data area: the inode names a fragment index instead,
-//! and the image's fragment table maps that index to a 16-byte entry.
-//! The entry states the fragment block's absolute image position and its size word,
-//! whose low 24 bits are the stored byte count and whose bit 24 marks the bytes
-//! uncompressed.
-//! The table's own index is an array of 8-byte absolute image positions,
-//! each naming a metadata block that holds fragment entries back to back,
-//! 512 to a block and never across a block boundary.
-//!
-//! Neither record here checks where it points:
-//! the table's bounds belong to the mount,
-//! and a block's byte range is checked when the block is read.
+//! A regular file's tail, the bytes past its last full data block, lives in a fragment
+//! block: the inode names a fragment index, and the fragment table maps it to a 16-byte
+//! entry stating the block's absolute position and a 24-bit stored length and flag.
+//! The table's index is an array of 8-byte absolute positions, each naming a metadata
+//! block that holds fragment entries back to back, 512 to a block.
+//! Neither record checks where it points; the table's bounds belong to the mount.
 
 #![short_vis_path::add(squashfs)]
 

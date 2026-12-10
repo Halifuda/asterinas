@@ -2,71 +2,11 @@
 
 //! The xattr id table: where each inode's group of extended attributes begins.
 //!
-//! An inode names its extended attributes by an index into this table,
-//! not by a position in the image.
-//! The table is two levels deep.
-//! A 16-byte header at the table's image position states the xattr data area's
-//! position and the number of id entries;
-//! then an array of 8-byte absolute image positions names the metadata blocks that
-//! hold the id entries back to back, up to 512 to a block and never across a block
-//! boundary.
-//! The array occupies exactly the image bytes between the header and the image's
-//! stored length, and the blocks it names end before the table's own position.
-//! A superblock position of `NO_TABLE_START` means the image has no such table,
-//! so a mount keeps none and every inode's xattr index is ignored.
-//!
-//! One id entry is 16 bytes: an xattr reference, the number of attribute entries in
-//! its group, and the group's stored byte count.
-//! The reference counts from the xattr data area's position,
-//! and this module never adds that position to it:
-//! the reader turns it into a `MetadataRef` through `MetadataRef::from_xattr_ref`,
-//! and a group carries the data area's position so an out-of-line value can be
-//! resolved against it later.
-//!
-//! # Validation
-//!
-//! Loading checks what the header and the index state about each other before any
-//! id entry is read.
-//! The header is 16 bytes at the table's image position, and it must state at least
-//! one id entry.
-//! The index holds one 8-byte position per 8192-byte block of id entries, so its
-//! length must bring the table exactly to the image's stored length, and that
-//! relation is checked before the index is allocated.
-//! The positions must strictly increase, no gap between neighbouring positions may
-//! exceed one decoded block plus its two-byte header, and the last position must lie
-//! before the table's own position by no more than the same bound.
-//! The xattr data area must also start before the first id block.
-//! `XattrIdTableHeader::decode` returning `None` (zero id entries) and any state in
-//! which the header and the index contradict each other fail with `EINVAL`;
-//! a header or an index that lies past the image's stored length fails with `EIO`.
-//!
-//! # Lookup
-//!
-//! A lookup bounds the index first: one at or past the header's count fails with
-//! `EINVAL` before any image read.
-//! The id entry lies in the metadata block the index array names, at offset
-//! `(xattr_index % 512) * 16`, which is a multiple of 16 and below the block's 8192
-//! decoded bytes: a block holds at most 512 id entries and no entry crosses the
-//! boundary, so the last block holds only the remainder and that offset cannot reach
-//! the bound. `MetadataRef::new` therefore never returns `None` here; `EIO` covers
-//! only a block read that fails.
-//! The entry's reference is resolved with `MetadataRef::from_xattr_ref` against the
-//! xattr data area's position; `None` (an overlong reference or an in-block offset
-//! past the block) is bad image bytes and fails with `EIO`.
-//! The entry's resolved position must land in `[xattr_table_start, index[0])`, or the
-//! lookup fails with `EINVAL`; the out-of-line target is not range-checked, because
-//! it is a separate record the image may place anywhere in the data area.
-//! The resolved position and the data area's position travel together in the
-//! returned group.
-//!
-//! The index array is read once and kept, because every later lookup depends on it.
-//! The blocks it points at are read through the metadata cache on demand,
-//! and the id entries inside them name attribute records that belong to the xattr reader.
-//! A mount builds the table; the inode metadata path and the list and get paths ask
-//! it for the same group.
-//!
-//! The table belongs to the mount (`fs::Squashfs`) and lives as long as it does;
-//! this module holds the index and the two header facts, and no image of its own.
+//! An inode names its attributes by an index into this table. A 16-byte header states the
+//! xattr data area's position and the entry count, then an array of 8-byte absolute
+//! positions names the metadata blocks that hold the 16-byte id entries, 512 to a block.
+//! A superblock position of `NO_TABLE_START` means no table. Loading checks the header and
+//! index against each other and the image's stored length before any entry is read.
 
 #![short_vis_path::add(squashfs)]
 
@@ -85,24 +25,17 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Users: XattrIdTable::load.
 const XATTR_INDEX_ENTRY_SIZE: usize = 8;
 
-/// Users: XattrIdTable::load, lookup.
 const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / XattrIdEntry::SIZE;
 
-/// Owner: fs::Squashfs. Users: fs::Squashfs::xattrs.
 pub(in squashfs) struct XattrIdTable {
-    /// Owner: XattrIdTable. Users: lookup.
     index: Vec<ImageOffset>,
-    /// Owner: XattrIdTable. Users: lookup.
     xattr_table_start: ImageOffset,
-    /// Owner: XattrIdTable. Users: lookup.
     xattr_ids: u32,
 }
 
 impl XattrIdTable {
-    /// Caller: fs::Squashfs::open. Callee: Image::read_exact_at, XattrIdTableHeader::decode.
     pub(in squashfs) fn load(image: &Image) -> Result<Option<Self>> {
         let super_block = image.super_block();
         let table_start = super_block.xattr_id_table_start();
@@ -190,8 +123,6 @@ impl XattrIdTable {
         }))
     }
 
-    /// Caller: inode::SquashfsInode::metadata_impl. Callee: MetadataRef::new, MetadataReader::new,
-    /// read_exact, XattrIdEntry::decode, MetadataRef::from_xattr_ref.
     pub(in squashfs) fn lookup(
         &self,
         xattr_index: u32,
@@ -246,21 +177,16 @@ impl XattrIdTable {
     }
 }
 
-/// Produced by: XattrIdTable::lookup. Users: read::xattr::XattrGroupReader::new.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct XattrGroup {
-    /// Owner: XattrGroup. Users: entry_list_position.
     entry_list_position: MetadataRef,
     /// Holds the xattr data area's absolute start, which out-of-line references count from.
     xattr_table_start: ImageOffset,
-    /// Owner: XattrGroup. Users: entry_count.
     entry_count: u32,
-    /// Owner: XattrGroup. Users: stored_xattr_len.
     stored_xattr_len: u32,
 }
 
 impl XattrGroup {
-    /// Caller: read::xattr::XattrGroupReader::list, get. Callee: none.
     pub(in squashfs) fn entry_list_position(&self) -> MetadataRef {
         self.entry_list_position
     }
@@ -270,12 +196,10 @@ impl XattrGroup {
         self.xattr_table_start
     }
 
-    /// Caller: read::xattr::XattrGroupReader::list, get. Callee: none.
     pub(in squashfs) fn entry_count(&self) -> u32 {
         self.entry_count
     }
 
-    /// Caller: inode::SquashfsInode::metadata_impl. Callee: none.
     pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
         self.stored_xattr_len
     }

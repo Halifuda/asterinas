@@ -2,20 +2,11 @@
 
 //! The fragment table a mount reads once, and the fragment blocks it names.
 //!
-//! A regular file whose size is not a multiple of the block size keeps its last,
-//! partial block at the end of a fragment block instead of in the data area,
-//! and several files' tails may share one fragment block.
-//! The fragment table maps the index an inode states to the fragment block itself:
-//! an array of 8-byte absolute image positions names the metadata blocks that hold
-//! the 16-byte entries, and each entry states the block's position, stored length,
-//! and compression flag.
-//!
-//! The index is read whole at mount, because every fragment lookup depends on it;
-//! an image that states no fragments yields an empty table and is not read at all.
-//! The entries are read on demand through the metadata cache.
-//! A fragment block is then fetched through the data cache under the mount's block
-//! size rather than its stored length, because a fragment block decodes to at most
-//! one block and may decode to less.
+//! A file whose size is not a multiple of the block size keeps its tail in a fragment
+//! block, and several files may share one. The table maps the index an inode states to the
+//! 16-byte entry naming that block: its position, stored length, and compression flag.
+//! The index is read whole at mount and entries on demand; a block is fetched through the
+//! data cache under the mount's block size, since it may decode to less.
 
 #![short_vis_path::add(squashfs)]
 

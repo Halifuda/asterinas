@@ -2,44 +2,11 @@
 
 //! The mount's cache of decompressed metadata blocks.
 //!
-//! An inode record, a directory entry, and every index table are stored in metadata blocks:
-//! a 2-byte length word, then a payload that decompresses to at most 8192 bytes.
-//! Blocks are addressed by the image position they start at, and their stored lengths differ,
-//! so a position cannot be computed from a block number; it has to be read.
-//!
-//! The image is read-only, so a block's decompressed payload never changes once it is in hand.
-//! That is what makes a cache sound here: the cached bytes are the block,
-//! not a snapshot that a writer could invalidate.
-//!
-//! The cache holds no image of its own.
-//! A fetch is lent the image of the mount it is asked for and borrows it for that
-//! call, so the opened image exists once per mount and lives with the filesystem
-//! rather than with the cache.
-//!
-//! The cache is bounded at eight entries, and no entry decodes past the metadata
-//! block size, so eight resident blocks hold at most 64 KiB.
-//! Reclaim is CLOCK with a second chance: a hit grants its entry one more sweep,
-//! and a later sweep drops an entry that no reader holds.
-//! A reader's `Arc` pins the entry it holds, so a sweep that finds every entry
-//! pinned or freshly marked ends above the bound rather than waiting, and the next
-//! publish sweeps again.
-//!
-//! # Locking
-//!
-//! One mutex guards the entries, their reference marks, and the order a sweep
-//! visits them.
-//! A fetch takes it to look the position up and to mark a hit, releases it, reads
-//! the image and decompresses with no lock held, then takes it again to publish the
-//! block and to reclaim.
-//! None of those three sections overlaps the device read, the decompressor, or
-//! another lock.
-//!
-//! A miss never waits for another fetch of the same position.
-//! Two callers may both read and decompress the block, and the second publish
-//! replaces the first with bytes that are identical, because the image is read-only
-//! and one position names one payload.
-//! Nothing here waits for a cache slot or for a reader; a fetch either hits, or
-//! reads, decompresses, and publishes.
+//! Metadata blocks are a 2-byte length word plus a payload that decompresses to at most
+//! 8192 bytes, addressed by the image position they start at. The image is read-only, so a
+//! cached payload never changes, and the cache holds no image of its own: each fetch
+//! borrows the mount's. Eight entries at most; reclaim is CLOCK with a second chance, and a
+//! pinned entry is skipped rather than waited for.
 
 #![short_vis_path::add(squashfs)]
 
@@ -66,7 +33,6 @@ use crate::prelude::*;
 /// metadata block; without it a mount would keep every block it ever reads.
 const CACHED_BLOCK_LIMIT: usize = 8;
 
-/// Produced by: MetadataCache::fetch. Users: MetadataReader::read_exact.
 pub(super) struct MetadataBlock {
     block_position: ImageOffset,
     decoded_bytes: Vec<u8>,
@@ -78,17 +44,14 @@ pub(super) struct MetadataBlock {
 }
 
 impl MetadataBlock {
-    /// Caller: MetadataReader::read_exact. Callee: none.
     pub(super) fn block_position(&self) -> ImageOffset {
         self.block_position
     }
 
-    /// Caller: MetadataReader::read_exact. Callee: none.
     pub(super) fn decoded_bytes(&self) -> &[u8] {
         &self.decoded_bytes
     }
 
-    /// Caller: MetadataReader::read_exact. Callee: none.
     pub(super) fn contains_offset(&self, in_block_offset: usize) -> bool {
         in_block_offset < self.decoded_bytes.len()
     }
@@ -128,13 +91,11 @@ struct CacheInner {
     clock: VecDeque<ImageOffset>,
 }
 
-/// Owner: fs::Squashfs. Users: MetadataReader, DirCursor, BlockListCursor.
 pub(in squashfs) struct MetadataCache {
     inner: Mutex<CacheInner>,
 }
 
 impl MetadataCache {
-    /// Caller: fs::Squashfs::open. Callee: none.
     pub(in squashfs) fn new() -> Self {
         Self {
             inner: Mutex::new(CacheInner {
@@ -144,8 +105,6 @@ impl MetadataCache {
         }
     }
 
-    /// Caller: MetadataReader::read_exact, IdTable::value. Callee: Decompressor::decompress,
-    /// MetadataBlockHeader::decode, CacheInner::reclaim.
     pub(super) fn fetch(
         &self,
         image: &Image,

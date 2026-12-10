@@ -2,22 +2,10 @@
 
 //! Walking a directory's content into entries.
 //!
-//! A directory's content is a byte range of the directory table,
-//! opened with a run header and holding entries back to back.
-//! The range starts at the position the directory inode states,
-//! resolved against the directory table's image position,
-//! and its length is the inode's record of it,
-//! and the walk ends there rather than at a terminator,
-//! so a truncated image shows up as a walk that cannot finish a record.
-//! An index may move that start forward to a later run;
-//! the reported positions still count the same three bytes for `.` and `..`.
-//!
-//! Two numbering schemes meet here.
-//! A directory's content counts the three bytes that `.` and `..` would occupy,
-//! so the position a listing reports for an entry is the bytes consumed from the image plus three,
-//! and an offset of zero or one is not a byte of any entry.
-//! This module keeps the walk in the reported numbering,
-//! because that is what a caller hands back to resume it.
+//! A directory's content is a byte range of the directory table starting at the position
+//! the inode states; an index may move that start forward to a later run. Listing reports
+//! positions in the numbering that counts the three bytes `.` and `..` would occupy,
+//! because that is what a caller hands back to resume the walk.
 
 #![short_vis_path::add(squashfs)]
 
@@ -41,7 +29,6 @@ use crate::prelude::*;
 /// Bound the entry types the directory table defines, zero meaning unknown.
 const MAX_ENTRY_TYPE: u16 = 7;
 
-/// Produced by: DirCursor::next_entry. Users: SquashfsInode::lookup_impl, readdir_impl.
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
     inode_number: u64,
@@ -50,22 +37,18 @@ pub(in squashfs) struct DirEntry {
 }
 
 impl DirEntry {
-    /// Caller: SquashfsInode::lookup_impl. Callee: none.
     pub(in squashfs) fn inode_ref(&self) -> InodeRef {
         self.inode_ref
     }
 
-    /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
     pub(in squashfs) fn inode_number(&self) -> u64 {
         self.inode_number
     }
 
-    /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
     pub(in squashfs) fn kind(&self) -> Option<InodeKind> {
         self.kind
     }
 
-    /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: none.
     pub(in squashfs) fn name(&self) -> &str {
         &self.name
     }
@@ -80,7 +63,6 @@ pub(in squashfs) enum DirWalkMode {
     Readdir,
 }
 
-/// Produced by: DirCursor::new. Users: SquashfsInode::lookup_impl, readdir_impl.
 pub(in squashfs) struct DirCursor<'a> {
     reader: MetadataReader<'a>,
     remaining: usize,
@@ -98,8 +80,6 @@ pub(in squashfs) struct DirCursor<'a> {
 }
 
 impl<'a> DirCursor<'a> {
-    /// Caller: SquashfsInode::lookup_impl, readdir_impl. Callee: DirHeader::decode,
-    /// MetadataRef::from_table_offset, MetadataReader::new.
     pub(in squashfs) fn new(
         image: &'a Image,
         cache: &'a MetadataCache,
@@ -232,14 +212,10 @@ impl<'a> DirCursor<'a> {
         }
     }
 
-    /// Caller: SquashfsInode::readdir_impl. Callee: MetadataReader::position.
     pub(in squashfs) fn position(&self) -> usize {
         self.consumed + 3
     }
 
-    /// Caller: lookup_impl, readdir_impl. Callee: on_damage, DirHeader::decode,
-    /// DirEntryHeader::decode, InodeRef::from_parts, MetadataReader::read_exact,
-    /// InodeKind::from_dir_entry_type.
     pub(in squashfs) fn next_entry(&mut self) -> Result<Option<DirEntry>> {
         loop {
             let header = match self.run_header {
