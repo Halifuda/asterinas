@@ -115,9 +115,6 @@ impl Squashfs {
     }
 
     /// The same checked read, for callers that do not hold the mount yet.
-    ///
-    /// The caller passes every table, so that a record is checked against the mount that
-    /// serves it.
     fn read_checked_record_from(
         image: &Image,
         metadata_cache: &MetadataCache,

@@ -32,7 +32,8 @@ const XATTR_ID_ENTRIES_PER_BLOCK: usize = METADATA_BLOCK_SIZE / XattrIdEntry::SI
 
 pub(in squashfs) struct XattrIdTable {
     index: Vec<ImageOffset>,
-    /// Holds the first id block's position, which bounds the xattr data area.
+    /// Always `index[0]`: cached at load so `lookup` needs no `expect`, and it
+    /// bounds the xattr data area.
     first_block: ImageOffset,
     xattr_table_start: ImageOffset,
     xattr_ids: u32,

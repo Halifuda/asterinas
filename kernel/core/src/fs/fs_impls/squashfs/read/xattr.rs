@@ -43,7 +43,7 @@ impl StoredBytesSink<'_, '_> {
     }
 }
 
-/// Copies stored bytes to the sink in 512-byte chunks.
+/// Copies stored bytes to the sink in `STORED_COPY_CHUNK`-byte chunks.
 ///
 /// A value length is 32 bits and may reach 4 GiB, so it never sizes an allocation; a name
 /// length is 16 bits and bounded by the entry header, so it may.

@@ -154,6 +154,8 @@ impl<'a> DirCursor<'a> {
                         MetadataRef::new(block_position, in_block_offset)
                     });
                 if let Some(point) = point {
+                    // Re-base the walk: `remaining` still holds the full content length here,
+                    // so subtract the index and replace the reader.
                     cursor.consumed = index;
                     cursor.remaining = cursor.remaining.saturating_sub(index);
                     cursor.reader = MetadataReader::new(image, cache, decompressor, point);
@@ -179,7 +181,7 @@ impl<'a> DirCursor<'a> {
     /// names that the walk synthesizes.
     #[expect(
         clippy::too_many_arguments,
-        reason = "the inode states the two offsets, the caller states start and mode; bundling them would add a one-off struct"
+        reason = "the inode's three fields and the caller's start and mode; bundling them would add a one-off struct"
     )]
     fn from_offset(
         image: &'a Image,
