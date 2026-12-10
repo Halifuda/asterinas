@@ -11,9 +11,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use ostd::const_assert;
-
-use super::{block::SizeWord, superblock::ImageOffset};
+use super::{assert_tiles, block::SizeWord, superblock::ImageOffset};
 
 /// Describe one fragment block as the image states it.
 ///
@@ -33,7 +31,6 @@ impl FragmentEntry {
     /// State the width of one fragment entry on the image.
     pub(in squashfs) const SIZE: usize = 16;
 
-    // Tiling: the constants start where the previous one ends and fill the record exactly.
     const BLOCK_START_POS: usize = 0x00;
     const BLOCK_START_WIDTH: usize = 8;
     const SIZE_WORD_POS: usize = 0x08;
@@ -84,15 +81,16 @@ impl FragmentEntry {
     }
 }
 
-const_assert!(FragmentEntry::BLOCK_START_POS == 0);
-const_assert!(
-    FragmentEntry::BLOCK_START_POS + FragmentEntry::BLOCK_START_WIDTH
-        == FragmentEntry::SIZE_WORD_POS
+// Tiling: the constants start where the previous one ends and fill the record exactly.
+assert_tiles!(
+    FragmentEntry,
+    (
+        FragmentEntry::BLOCK_START_POS,
+        FragmentEntry::BLOCK_START_WIDTH
+    ),
+    (FragmentEntry::SIZE_WORD_POS, FragmentEntry::SIZE_WORD_WIDTH),
+    (FragmentEntry::UNUSED_POS, FragmentEntry::UNUSED_WIDTH),
 );
-const_assert!(
-    FragmentEntry::SIZE_WORD_POS + FragmentEntry::SIZE_WORD_WIDTH == FragmentEntry::UNUSED_POS
-);
-const_assert!(FragmentEntry::UNUSED_POS + FragmentEntry::UNUSED_WIDTH == FragmentEntry::SIZE);
 
 /// Name one metadata block of the fragment table.
 ///

@@ -13,7 +13,7 @@
 
 use ostd::const_assert;
 
-use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
+use super::{assert_tiles, superblock::ImageOffset, table_ref::TableRef};
 use crate::prelude::Pod;
 
 const XATTR_PREFIX_MASK: u16 = 0x00ff;
@@ -27,41 +27,23 @@ pub(in squashfs) const XATTR_TRUSTED_PREFIX: &str = "trusted.";
 const XATTR_SECURITY_PREFIX: &str = "security.";
 
 #[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct XattrRef {
-    xattr_table_offset: u64,
-    in_block_offset: u16,
-}
+pub(in squashfs) struct XattrRef(TableRef);
 
 impl XattrRef {
-    pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
-
-    /// Count the bits the reference spends on the in-block offset.
-    const IN_BLOCK_OFFSET_BITS: u32 = 8 * TableRefEncoding::IN_BLOCK_OFFSET_WIDTH as u32;
-
-    /// Count the bits the reference spends on the table offset.
-    const TABLE_OFFSET_BITS: u32 = 8 * TableRefEncoding::TABLE_OFFSET_WIDTH as u32;
+    pub(in squashfs) const SIZE: usize = TableRef::SIZE;
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        let encoding = TableRefEncoding::decode(bytes)?;
-        Some(Self {
-            xattr_table_offset: encoding.table_offset(),
-            in_block_offset: encoding.in_block_offset(),
-        })
+        Some(Self(TableRef::decode(bytes)?))
     }
 
     pub(in squashfs) fn xattr_table_offset(&self) -> u64 {
-        self.xattr_table_offset
+        self.0.table_offset()
     }
 
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        self.in_block_offset
+        self.0.in_block_offset()
     }
 }
-
-// Tiling: the two fields are the whole reference, sixteen bits and forty-eight bits.
-const_assert!(XattrRef::IN_BLOCK_OFFSET_BITS == 16);
-const_assert!(XattrRef::TABLE_OFFSET_BITS == 48);
-const_assert!(XattrRef::IN_BLOCK_OFFSET_BITS + XattrRef::TABLE_OFFSET_BITS == 64);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -158,14 +140,17 @@ impl XattrIdEntry {
 }
 
 // Tiling: the entry's fields start where the previous one ends and fill the sixteen bytes.
-const_assert!(XattrIdEntry::XATTR_POS == 0);
-const_assert!(XattrIdEntry::XATTR_POS + XattrIdEntry::XATTR_WIDTH == XattrIdEntry::ENTRY_COUNT_POS);
-const_assert!(
-    XattrIdEntry::ENTRY_COUNT_POS + XattrIdEntry::ENTRY_COUNT_WIDTH
-        == XattrIdEntry::STORED_XATTR_LEN_POS
-);
-const_assert!(
-    XattrIdEntry::STORED_XATTR_LEN_POS + XattrIdEntry::STORED_XATTR_LEN_WIDTH == XattrIdEntry::SIZE
+assert_tiles!(
+    XattrIdEntry,
+    (XattrIdEntry::XATTR_POS, XattrIdEntry::XATTR_WIDTH),
+    (
+        XattrIdEntry::ENTRY_COUNT_POS,
+        XattrIdEntry::ENTRY_COUNT_WIDTH
+    ),
+    (
+        XattrIdEntry::STORED_XATTR_LEN_POS,
+        XattrIdEntry::STORED_XATTR_LEN_WIDTH
+    ),
 );
 
 #[repr(C)]

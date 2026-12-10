@@ -13,7 +13,10 @@
 
 use ostd::const_assert;
 
-use super::{superblock::ImageOffset, table_ref::TableRefEncoding};
+use super::{
+    superblock::ImageOffset,
+    table_ref::{TableRef, TableRefEncoding},
+};
 use crate::prelude::Pod;
 
 /// The image's no-attribute marker in an inode's xattr index field.
@@ -79,38 +82,35 @@ impl InodeKind {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct InodeRef {
-    inode_table_offset: u64,
-    in_block_offset: u16,
-}
+pub(in squashfs) struct InodeRef(TableRef);
 
 impl InodeRef {
-    pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
+    pub(in squashfs) const SIZE: usize = TableRef::SIZE;
 
     /// Bound the table-relative offset to the 48 bits the image stores.
     const INODE_TABLE_OFFSET_LIMIT: u64 = 1u64 << (8 * TableRefEncoding::TABLE_OFFSET_WIDTH);
 
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        let encoding = TableRefEncoding::decode(bytes)?;
-        Self::from_parts(encoding.table_offset(), encoding.in_block_offset())
+        let reference = TableRef::decode(bytes)?;
+        Self::from_parts(reference.table_offset(), reference.in_block_offset())
     }
 
     pub(in squashfs) fn from_parts(inode_table_offset: u64, in_block_offset: u16) -> Option<Self> {
         if inode_table_offset >= Self::INODE_TABLE_OFFSET_LIMIT {
             return None;
         }
-        Some(Self {
+        Some(Self(TableRef::from_parts(
             inode_table_offset,
             in_block_offset,
-        })
+        )))
     }
 
     pub(in squashfs) fn inode_table_offset(&self) -> u64 {
-        self.inode_table_offset
+        self.0.table_offset()
     }
 
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        self.in_block_offset
+        self.0.in_block_offset()
     }
 }
 
@@ -199,17 +199,22 @@ impl RegInode {
         self.file_size
     }
 
+    /// Report whether the file keeps its tail in a fragment block.
+    fn has_fragment(&self) -> bool {
+        self.fragment_index() != Self::NO_FRAGMENT_MARKER
+    }
+
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
         let file_size = self.file_size() as usize;
-        if self.fragment_index() == Self::NO_FRAGMENT_MARKER {
-            file_size.div_ceil(block_size)
-        } else {
+        if self.has_fragment() {
             file_size / block_size
+        } else {
+            file_size.div_ceil(block_size)
         }
     }
 
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
-        if self.fragment_index() != Self::NO_FRAGMENT_MARKER {
+        if self.has_fragment() {
             return block_size;
         }
         let file_size = self.file_size() as usize;

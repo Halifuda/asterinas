@@ -9,7 +9,9 @@
 //! this shape; resolving the table-relative offset belongs to the reader, which is
 //! the only layer that knows the table's image position.
 
-use ostd::const_assert;
+#![short_vis_path::add(squashfs)]
+
+use super::assert_tiles;
 
 /// Splits an eight-byte table-relative reference into its table offset and in-block offset.
 #[derive(Clone, Copy, Debug)]
@@ -63,13 +65,57 @@ impl TableRefEncoding {
     }
 }
 
+/// Pair a table-relative offset with the offset inside its decoded metadata block.
+///
+/// This is the shared representation the distinct reference types wrap; a bound on the
+/// table-relative offset belongs to the reference that needs one.
+#[derive(Clone, Copy, Debug)]
+pub(in squashfs) struct TableRef {
+    table_offset: u64,
+    in_block_offset: u16,
+}
+
+impl TableRef {
+    /// Give the pair its eight bytes.
+    pub(in squashfs) const SIZE: usize = TableRefEncoding::SIZE;
+
+    /// Decode the pair from exactly its eight image bytes.
+    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
+        let encoding = TableRefEncoding::decode(bytes)?;
+        Some(Self {
+            table_offset: encoding.table_offset(),
+            in_block_offset: encoding.in_block_offset(),
+        })
+    }
+
+    /// Build the pair from its two parts without checking any bound.
+    pub(in squashfs) fn from_parts(table_offset: u64, in_block_offset: u16) -> Self {
+        Self {
+            table_offset,
+            in_block_offset,
+        }
+    }
+
+    /// Return the offset inside the reference's table.
+    pub(in squashfs) fn table_offset(&self) -> u64 {
+        self.table_offset
+    }
+
+    /// Return the offset inside the decoded metadata block.
+    pub(in squashfs) fn in_block_offset(&self) -> u16 {
+        self.in_block_offset
+    }
+}
+
 // Tiling: the encoded fields start where the previous one ends and fill the eight bytes.
-const_assert!(TableRefEncoding::IN_BLOCK_OFFSET_POS == 0);
-const_assert!(
-    TableRefEncoding::IN_BLOCK_OFFSET_POS + TableRefEncoding::IN_BLOCK_OFFSET_WIDTH
-        == TableRefEncoding::TABLE_OFFSET_POS
-);
-const_assert!(
-    TableRefEncoding::TABLE_OFFSET_POS + TableRefEncoding::TABLE_OFFSET_WIDTH
-        == TableRefEncoding::SIZE
+assert_tiles!(
+    TableRefEncoding,
+    (
+        TableRefEncoding::IN_BLOCK_OFFSET_POS,
+        TableRefEncoding::IN_BLOCK_OFFSET_WIDTH
+    ),
+    (
+        TableRefEncoding::TABLE_OFFSET_POS,
+        TableRefEncoding::TABLE_OFFSET_WIDTH
+    ),
 );
