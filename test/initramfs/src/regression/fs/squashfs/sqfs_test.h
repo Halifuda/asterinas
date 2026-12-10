@@ -35,34 +35,40 @@
 #define SQFS_MOUNT_POINT "/test/squashfs"
 #define SQFS_MANIFEST "images.sha256"
 #define SQFS_MAX_IMAGE_SIZE (512 * 1024)
-#define SQFS_IMAGE_COUNT 7
+/* Capacity of the manifest table; a longer manifest fails the setup. */
+#define SQFS_MAX_IMAGES 16
 #define SQFS_PATH_LEN 512
 #define SQFS_NAME_LEN 128
 #define SQFS_DEVICE_LEN 32
+#define SQFS_DIRENT_NAME_LEN 256
+/* squashfs superblock magic, reported by statfs as f_type. */
+#define SQFS_MAGIC 0x73717368
+/* The 128 KiB block size every corpus image is built with. */
+#define SQFS_BLOCK_SIZE 131072
+/* Build time of every corpus image (mkfs -all-time). */
+#define SQFS_EPOCH 1700000000
+/* uid/gid used to hide the trusted.* namespace from llistxattr. */
+#define SQFS_NOBODY_ID 65534
+/* SHA-256 of the whole /t_multi.bin, shared with the concurrent readers. */
+#define SQFS_T_MULTI_SHA256 \
+	"d181c52199c4fa7f9416172244db9f0fd7be293d7d09bc765093d89a970a8bcf"
 
 struct sqfs_image {
 	char name[SQFS_NAME_LEN];
 	long long size;
 	char sha256[SQFS_SHA256_HEX_LEN];
 	char device[SQFS_DEVICE_LEN];
-	int loaded;
 };
 
 struct sqfs_dirent {
-	char name[256];
+	char name[SQFS_DIRENT_NAME_LEN];
 	unsigned char type;
 	unsigned long long ino;
 };
 
-static struct sqfs_image sqfs_images[SQFS_IMAGE_COUNT] = {
-	{ .name = "base_noI_noD.sqfs" },
-	{ .name = "one_frag.sqfs" },
-	{ .name = "three_b4k_nofrag.sqfs" },
-	{ .name = "three_b1m_nofrag_hole5g.sqfs" },
-	{ .name = "four_mixed.sqfs" },
-	{ .name = "bad_magic.sqfs" },
-	{ .name = "seven_meta_len_zero.sqfs" },
-};
+/* Filled from images.sha256 by sqfs_manifest_load(). */
+static struct sqfs_image sqfs_images[SQFS_MAX_IMAGES];
+static int image_count;
 
 static int image_present;
 
@@ -70,33 +76,41 @@ static inline int sqfs_manifest_load(void)
 {
 	FILE *file = fopen(SQFS_MANIFEST, "r");
 	char line[256];
-	int loaded = 0;
+	size_t index;
 
 	if (file == NULL)
 		return 0;
 	while (fgets(line, sizeof(line), file) != NULL) {
+		struct sqfs_image *image;
 		char hash[SQFS_SHA256_HEX_LEN];
 		char name[SQFS_NAME_LEN];
 		long long size;
-		size_t index;
+		int seen = 0;
 
 		if (sscanf(line, "%64s %lld %127s", hash, &size, name) != 3)
 			continue;
-		for (index = 0; index < SQFS_IMAGE_COUNT; index++) {
-			struct sqfs_image *image = &sqfs_images[index];
-
-			if (image->loaded || strcmp(name, image->name) != 0)
-				continue;
-			snprintf(image->sha256, sizeof(image->sha256), "%.*s",
-				 (int)sizeof(image->sha256) - 1, hash);
-			image->size = size;
-			image->loaded = 1;
-			loaded++;
-			break;
+		for (index = 0; index < (size_t)image_count; index++) {
+			if (strcmp(name, sqfs_images[index].name) == 0) {
+				seen = 1;
+				break;
+			}
 		}
+		if (seen)
+			continue;
+		if (image_count >= SQFS_MAX_IMAGES) {
+			fclose(file);
+			return 0;
+		}
+		image = &sqfs_images[image_count];
+		snprintf(image->name, sizeof(image->name), "%.*s",
+			 (int)sizeof(image->name) - 1, name);
+		snprintf(image->sha256, sizeof(image->sha256), "%.*s",
+			 (int)sizeof(image->sha256) - 1, hash);
+		image->size = size;
+		image_count++;
 	}
 	fclose(file);
-	return loaded == SQFS_IMAGE_COUNT;
+	return image_count > 0;
 }
 
 static inline int sqfs_read_device(const char *path, unsigned char *buffer,
@@ -134,7 +148,7 @@ static inline int sqfs_scan_devices(void)
 	int letter;
 	size_t index;
 
-	for (index = 0; index < SQFS_IMAGE_COUNT; index++) {
+	for (index = 0; index < (size_t)image_count; index++) {
 		if (sqfs_images[index].size > max_size)
 			max_size = sqfs_images[index].size;
 	}
@@ -156,7 +170,7 @@ static inline int sqfs_scan_devices(void)
 		if (total == 0 || total > (size_t)max_size)
 			continue;
 		sqfs_sha256_hex(buffer, total, hash);
-		for (index = 0; index < SQFS_IMAGE_COUNT; index++) {
+		for (index = 0; index < (size_t)image_count; index++) {
 			struct sqfs_image *image = &sqfs_images[index];
 
 			if (image->size != (long long)total ||
@@ -170,14 +184,14 @@ static inline int sqfs_scan_devices(void)
 		}
 	}
 	free(buffer);
-	return found == SQFS_IMAGE_COUNT;
+	return found == image_count;
 }
 
 static inline const char *sqfs_device(const char *name)
 {
 	size_t index;
 
-	for (index = 0; index < SQFS_IMAGE_COUNT; index++) {
+	for (index = 0; index < (size_t)image_count; index++) {
 		if (strcmp(sqfs_images[index].name, name) == 0)
 			return sqfs_images[index].device;
 	}
@@ -401,9 +415,9 @@ struct sqfs_xattr_reply {
 };
 
 /*
- * Runs llistxattr as uid/gid 65534 in a child, since only an unprivileged
- * caller hides the trusted.* namespace. size 0 is the size query. Returns the
- * syscall result and leaves errno from the child on failure.
+ * Runs llistxattr as uid/gid SQFS_NOBODY_ID in a child, since only an
+ * unprivileged caller hides the trusted.* namespace. size 0 is the size query.
+ * Returns the syscall result and leaves errno from the child on failure.
  */
 static inline ssize_t sqfs_listxattr_as_nobody(const char *relative, char *out,
 					       size_t size)
@@ -428,7 +442,7 @@ static inline ssize_t sqfs_listxattr_as_nobody(const char *relative, char *out,
 		ssize_t got;
 
 		close(pipefd[0]);
-		if (setgid(65534) != 0 || setuid(65534) != 0)
+		if (setgid(SQFS_NOBODY_ID) != 0 || setuid(SQFS_NOBODY_ID) != 0)
 			_exit(2);
 		got = llistxattr(path, size == 0 ? NULL : out, size);
 		reply.error = got < 0 ? errno : 0;

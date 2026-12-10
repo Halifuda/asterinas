@@ -4,9 +4,10 @@
 #define SQFS_SHA256_H
 
 /*
- * SHA-256 for the squashfs image and content checks. Every helper is
- * static inline so the header can be shared by both test binaries without a
- * third translation unit.
+ * SHA-256 for the squashfs image and content checks. The implementation
+ * follows FIPS 180-4 and was written for these tests rather than taken from
+ * an upstream project. Every helper is static inline so the header can be
+ * shared by both test binaries without a third translation unit.
  */
 
 #include <stddef.h>

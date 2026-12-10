@@ -26,14 +26,13 @@ do
 	./"${binary}" >"$log" 2>&1 || status=1
 	cat "$log"
 	# One summary line per test function: "... summary: P passed, F failed".
-	passed=$(sed -n 's/.*summary: \([0-9][0-9]*\) tests passed, [0-9][0-9]* tests failed.*/\1/p' "$log")
-	failed=$(sed -n 's/.*summary: [0-9][0-9]* tests passed, \([0-9][0-9]*\) tests failed.*/\1/p' "$log")
-	for count in $passed; do
-		pass=$((pass + count))
-	done
-	for count in $failed; do
-		fail=$((fail + count))
-	done
+	# A heredoc feeds the sums into this shell instead of a pipeline subshell.
+	while read -r passed failed; do
+		pass=$((pass + passed))
+		fail=$((fail + failed))
+	done <<EOF
+$(sed -n 's/.*summary: \([0-9][0-9]*\) tests passed, \([0-9][0-9]*\) tests failed.*/\1 \2/p' "$log")
+EOF
 done
 
 # The trailing space terminates the fail field for the CI grep, which anchors

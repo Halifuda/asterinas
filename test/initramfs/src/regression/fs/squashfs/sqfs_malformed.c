@@ -12,8 +12,6 @@
 
 #include "sqfs_test.h"
 
-#define T_MULTI_SHA256 \
-	"d181c52199c4fa7f9416172244db9f0fd7be293d7d09bc765093d89a970a8bcf"
 #define THREAD_COUNT 8
 #define DIR_ROUNDS 64
 
@@ -174,7 +172,8 @@ FN_TEST(concurrent_reads)
 	TEST_SUCC(pthread_barrier_destroy(&barrier));
 	for (index = 0; index < THREAD_COUNT; index++) {
 		TEST_RES(readers[index].error, _ret == 0);
-		TEST_RES(strcmp(readers[index].sha, T_MULTI_SHA256), _ret == 0);
+		TEST_RES(strcmp(readers[index].sha, SQFS_T_MULTI_SHA256),
+			 _ret == 0);
 	}
 
 	memset(&mixed, 0, sizeof(mixed));
@@ -188,7 +187,7 @@ FN_TEST(concurrent_reads)
 	TEST_SUCC(pthread_join(mixed_thread, NULL));
 	TEST_SUCC(pthread_join(dir_thread, NULL));
 	TEST_RES(mixed.error, _ret == 0);
-	TEST_RES(strcmp(mixed.sha, T_MULTI_SHA256), _ret == 0);
+	TEST_RES(strcmp(mixed.sha, SQFS_T_MULTI_SHA256), _ret == 0);
 	TEST_RES(walker.error, _ret == 0);
 	TEST_RES(walker.consistent, _ret == 1);
 

@@ -55,8 +55,8 @@ FN_TEST(mount_and_superblock)
 	TEST_SUCC(sqfs_mount("base_noI_noD.sqfs"));
 
 	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
-	TEST_RES(fs.f_type, _ret == 1936814952);
-	TEST_RES(fs.f_bsize, _ret == 131072);
+	TEST_RES(fs.f_type, _ret == SQFS_MAGIC);
+	TEST_RES(fs.f_bsize, _ret == SQFS_BLOCK_SIZE);
 	TEST_RES(fs.f_blocks, _ret == 1);
 	TEST_RES(fs.f_bfree, _ret == 0);
 	TEST_RES(fs.f_bavail, _ret == 0);
@@ -65,15 +65,15 @@ FN_TEST(mount_and_superblock)
 	TEST_RES(fs.f_namelen, _ret == 256);
 
 	TEST_SUCC(sqfs_lstat("/", &status));
-	TEST_RES(status.st_mode, _ret == 16877);
+	TEST_RES(status.st_mode, _ret == (S_IFDIR | 0755));
 	TEST_RES(status.st_size, _ret == 120);
 	TEST_RES(status.st_nlink, _ret == 3);
 	TEST_RES(status.st_blocks, _ret == 0);
 	TEST_RES(status.st_uid, _ret == 0);
 	TEST_RES(status.st_gid, _ret == 0);
-	TEST_RES(status.st_atime, _ret == 1700000000);
-	TEST_RES(status.st_mtime, _ret == 1700000000);
-	TEST_RES(status.st_ctime, _ret == 1700000000);
+	TEST_RES(status.st_atime, _ret == SQFS_EPOCH);
+	TEST_RES(status.st_mtime, _ret == SQFS_EPOCH);
+	TEST_RES(status.st_ctime, _ret == SQFS_EPOCH);
 	TEST_RES(status.st_atim.tv_nsec, _ret == 0);
 	TEST_RES(status.st_mtim.tv_nsec, _ret == 0);
 	TEST_RES(status.st_ctim.tv_nsec, _ret == 0);
@@ -117,7 +117,7 @@ FN_TEST(readdir_and_lookup)
 	TEST_SUCC(sqfs_readdir("/", entries, 16, &count));
 	TEST_RES(count, _ret == 8);
 	for (index = 0; index < 8 && index < count; index++) {
-		char path[300];
+		char path[SQFS_PATH_LEN];
 
 		TEST_RES(strcmp(entries[index].name, names[index]), _ret == 0);
 		TEST_RES(entries[index].type, _ret == types[index]);
@@ -132,7 +132,8 @@ FN_TEST(readdir_and_lookup)
 	}
 	TEST_SUCC(sqfs_lstat("/", &root));
 	TEST_RES(entries[0].ino, _ret == (unsigned long long)root.st_ino);
-	TEST_RES(sqfs_stat_is("/sub", 16872, 35, 2, 0, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/sub", (S_IFDIR | 0750), 35, 2, 0, 0),
+		 _ret == 0);
 	TEST_RES(sqfs_owner_is("/sub", 1000, 1001), _ret == 0);
 
 	fd = TEST_SUCC(open(SQFS_MOUNT_POINT "/f_4k.bin", O_RDONLY));
@@ -157,7 +158,8 @@ FN_TEST(file_reads)
 	TEST_RES(status.st_blocks, _ret == 0);
 	TEST_RES(sqfs_check_eof("/f_empty.bin", 0), _ret == 0);
 
-	TEST_RES(sqfs_stat_is("/f_small.txt", 33152, 27, 1, 1, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/f_small.txt", (S_IFREG | 0600), 27, 1, 1, 0),
+		 _ret == 0);
 	TEST_RES(sqfs_owner_is("/f_small.txt", 1234, 5678), _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
@@ -165,14 +167,16 @@ FN_TEST(file_reads)
 			"1ca2470998498e74f92f44062f9f9fc9b49fe8f9f0c205dbc1be1dd79552ec69"),
 		_ret == 0);
 
-	TEST_RES(sqfs_stat_is("/f_4k.bin", 33188, 4096, 1, 8, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/f_4k.bin", (S_IFREG | 0644), 4096, 1, 8, 0),
+		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
 			"/f_4k.bin", 0, 4096,
 			"4e441a3533bb2c10cd5649981d395744213e09a336746b5a3458fee4057205ec"),
 		_ret == 0);
 
-	TEST_RES(sqfs_stat_is("/f_oneblock.bin", 33188, 100000, 1, 196, 0),
+	TEST_RES(sqfs_stat_is("/f_oneblock.bin", (S_IFREG | 0644), 100000, 1,
+			      196, 0),
 		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
@@ -215,7 +219,8 @@ FN_TEST(fragment_reads)
 					   shared[index].sha),
 			 _ret == 0);
 
-	TEST_RES(sqfs_stat_is("/t_exact128k.bin", 33188, 131072, 1, 256, 0),
+	TEST_RES(sqfs_stat_is("/t_exact128k.bin", (S_IFREG | 0644),
+			      SQFS_BLOCK_SIZE, 1, 256, 0),
 		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
@@ -223,13 +228,12 @@ FN_TEST(fragment_reads)
 			"3dd06684587124500e7b6998e9a6d1208a0543847fef5a5b429a87ee83423556"),
 		_ret == 0);
 
-	TEST_RES(sqfs_stat_is("/t_multi.bin", 33188, 267144, 1, 522, 0),
+	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), 267144, 1, 522,
+			      0),
 		 _ret == 0);
-	TEST_RES(
-		sqfs_check_digest(
-			"/t_multi.bin", 0, 267144,
-			"d181c52199c4fa7f9416172244db9f0fd7be293d7d09bc765093d89a970a8bcf"),
-		_ret == 0);
+	TEST_RES(sqfs_check_digest("/t_multi.bin", 0, 267144,
+				   SQFS_T_MULTI_SHA256),
+		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
 			"/t_multi.bin", 262144, 5000,
@@ -245,22 +249,26 @@ FN_TEST(sparse_reads)
 	SKIP_TEST_IF(!image_present);
 
 	TEST_SUCC(sqfs_mount("three_b4k_nofrag.sqfs"));
-	TEST_RES(sqfs_stat_is("/f_hole100", 33188, 100, 1, 1, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/f_hole100", (S_IFREG | 0644), 100, 1, 1, 0),
+		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
 			"/f_hole100", 0, 100,
 			"cd00e292c5970d3c5e2f0ffa5171e555bc46bfc4faddfb4a418b6840b86e79a3"),
 		_ret == 0);
-	TEST_RES(sqfs_stat_is("/f_hole5000", 33188, 5000, 1, 1, 0), _ret == 0);
-	TEST_RES(sqfs_stat_is("/f_hole10000", 33188, 10000, 1, 1, 0),
+	TEST_RES(sqfs_stat_is("/f_hole5000", (S_IFREG | 0644), 5000, 1, 1, 0),
 		 _ret == 0);
-	TEST_RES(sqfs_stat_is("/f_hole64k", 33188, 65536, 1, 1, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/f_hole10000", (S_IFREG | 0644), 10000, 1, 1, 0),
+		 _ret == 0);
+	TEST_RES(sqfs_stat_is("/f_hole64k", (S_IFREG | 0644), 65536, 1, 1, 0),
+		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
 			"/f_hole64k", 0, 65536,
 			"de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31"),
 		_ret == 0);
-	TEST_RES(sqfs_stat_is("/f_hole100001", 33188, 100001, 1, 1, 0),
+	TEST_RES(sqfs_stat_is("/f_hole100001", (S_IFREG | 0644), 100001, 1, 1,
+			      0),
 		 _ret == 0);
 	TEST_RES(
 		sqfs_check_digest(
@@ -286,7 +294,8 @@ FN_TEST(sparse_reads)
 	sqfs_umount();
 
 	TEST_SUCC(sqfs_mount("three_b1m_nofrag_hole5g.sqfs"));
-	TEST_RES(sqfs_stat_is("/f_hole5g", 33188, 5368709120, 1, 1, 0),
+	TEST_RES(sqfs_stat_is("/f_hole5g", (S_IFREG | 0644), 5368709120, 1, 1,
+			      0),
 		 _ret == 0);
 	TEST_RES(sqfs_check_digest("/f_hole5g", 1073745920, 4096,
 				   ZERO_4K_SHA256),
@@ -304,7 +313,8 @@ FN_TEST(special_inodes)
 	SKIP_TEST_IF(!image_present);
 	TEST_SUCC(sqfs_mount("four_mixed.sqfs"));
 
-	TEST_RES(sqfs_stat_is("/link", 41471, 9, 1, 0, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/link", (S_IFLNK | 0777), 9, 1, 0, 0),
+		 _ret == 0);
 	got = TEST_SUCC(
 		readlink(SQFS_MOUNT_POINT "/link", target, sizeof(target)));
 	TEST_RES(got, _ret == 9);
@@ -319,7 +329,8 @@ FN_TEST(special_inodes)
 	TEST_RES(sqfs_stat_is("/fifo", 4516, 0, 1, 0, 0), _ret == 0);
 	TEST_RES(sqfs_stat_is("/sock", 49645, 0, 1, 0, 0), _ret == 0);
 
-	TEST_RES(sqfs_stat_is("/hard1.txt", 33188, 5, 2, 1, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/hard1.txt", (S_IFREG | 0644), 5, 2, 1, 0),
+		 _ret == 0);
 	{
 		struct stat other;
 
@@ -327,7 +338,8 @@ FN_TEST(special_inodes)
 		TEST_SUCC(sqfs_lstat("/hard2.txt", &other));
 		TEST_RES(status.st_ino, _ret == other.st_ino);
 	}
-	TEST_RES(sqfs_stat_is("/sparse.bin", 33188, 100, 1, 1, 0), _ret == 0);
+	TEST_RES(sqfs_stat_is("/sparse.bin", (S_IFREG | 0644), 100, 1, 1, 0),
+		 _ret == 0);
 
 	sqfs_umount();
 }
@@ -390,8 +402,9 @@ FN_TEST(xattrs)
 			     sizeof(value)),
 		   ENODATA);
 
-	TEST_RES(sqfs_stat_is("/a.txt", 33188, 6, 1, 3, 0), _ret == 0);
-	TEST_RES(sqfs_stat_is("/longselinux.txt", 33188, 2, 1, 2, 0),
+	TEST_RES(sqfs_stat_is("/a.txt", (S_IFREG | 0644), 6, 1, 3, 0),
+		 _ret == 0);
+	TEST_RES(sqfs_stat_is("/longselinux.txt", (S_IFREG | 0644), 2, 1, 2, 0),
 		 _ret == 0);
 
 	TEST_ERRNO(lsetxattr(SQFS_MOUNT_POINT "/a.txt", "user.new", "hello", 5,
