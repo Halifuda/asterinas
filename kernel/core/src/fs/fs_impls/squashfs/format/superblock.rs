@@ -189,9 +189,34 @@ impl SuperBlock {
 
 #[cfg(ktest)]
 mod tests {
+    use core::mem::offset_of;
+
     use ostd::prelude::ktest;
 
     use super::*;
+
+    // A field moved for tidiness still fits the 96 bytes, so the offsets are stated here
+    // as the format's own numbers: the fixture below writes them, and these prove the
+    // record reads them back at the same places.
+    const_assert!(offset_of!(SuperBlock, magic) == 0x00);
+    const_assert!(offset_of!(SuperBlock, inodes) == 0x04);
+    const_assert!(offset_of!(SuperBlock, mkfs_time) == 0x08);
+    const_assert!(offset_of!(SuperBlock, block_size) == 0x0c);
+    const_assert!(offset_of!(SuperBlock, fragments) == 0x10);
+    const_assert!(offset_of!(SuperBlock, compression) == 0x14);
+    const_assert!(offset_of!(SuperBlock, block_log) == 0x16);
+    const_assert!(offset_of!(SuperBlock, flags) == 0x18);
+    const_assert!(offset_of!(SuperBlock, no_ids) == 0x1a);
+    const_assert!(offset_of!(SuperBlock, major) == 0x1c);
+    const_assert!(offset_of!(SuperBlock, minor) == 0x1e);
+    const_assert!(offset_of!(SuperBlock, root_inode) == 0x20);
+    const_assert!(offset_of!(SuperBlock, stored_bytes) == 0x28);
+    const_assert!(offset_of!(SuperBlock, id_table_start) == 0x30);
+    const_assert!(offset_of!(SuperBlock, xattr_id_table_start) == 0x38);
+    const_assert!(offset_of!(SuperBlock, inode_table_start) == 0x40);
+    const_assert!(offset_of!(SuperBlock, directory_table_start) == 0x48);
+    const_assert!(offset_of!(SuperBlock, fragment_table_start) == 0x50);
+    const_assert!(offset_of!(SuperBlock, lookup_table_start) == 0x58);
 
     /// Sentinel per field, at the offsets `squashfs_fs.h` gives the record.
     ///

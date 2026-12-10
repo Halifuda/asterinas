@@ -187,9 +187,16 @@ const_assert!(size_of::<XattrValueHeader>() == 4);
 
 #[cfg(ktest)]
 mod tests {
+    use core::mem::offset_of;
+
     use ostd::prelude::ktest;
 
     use super::*;
+
+    // The offsets are the format's; an id entry reordered to look tidier still fits 16.
+    const_assert!(offset_of!(XattrIdEntry, xattr) == 0x00);
+    const_assert!(offset_of!(XattrIdEntry, entry_count) == 0x08);
+    const_assert!(offset_of!(XattrIdEntry, stored_xattr_len) == 0x0c);
 
     #[ktest]
     fn xattr_id_entry_tiles_its_sixteen_bytes() {

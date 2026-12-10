@@ -104,9 +104,16 @@ impl FragmentIndexEntry {
 
 #[cfg(ktest)]
 mod tests {
+    use core::mem::offset_of;
+
     use ostd::prelude::ktest;
 
     use super::*;
+
+    // The offsets are the format's, so a reordered record does not pass by fitting 16 bytes.
+    const_assert!(offset_of!(FragmentEntry, block_start) == 0x00);
+    const_assert!(offset_of!(FragmentEntry, size_word) == 0x08);
+    const_assert!(offset_of!(FragmentEntry, unused) == 0x0c);
 
     #[ktest]
     fn fragment_entry_tiles_its_sixteen_bytes() {
