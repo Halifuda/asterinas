@@ -280,7 +280,7 @@ Started: $(date -u '+%Y-%m-%dT%H:%M:%SZ').
 EOF
         echo "Using Squashfs fio work directory $BENCH_OUTPUT_DIR"
         case "$image_profile" in
-            gzip|plain) ;;
+            gzip|plain|lz4) ;;
             *) echo "Error: Unsupported Squashfs fio image profile: $image_profile" >&2; return 1 ;;
         esac
         if [[ "$benchmark" != *"_$image_profile" || "$smp_val" != 1 || "$mem_val" != 8G

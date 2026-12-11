@@ -11,7 +11,7 @@ if [ -n "${SQUASHFS_FIO_DEVICE:-}" ]; then
     device=$SQUASHFS_FIO_DEVICE
     file_bytes=${SQUASHFS_FIO_FILE_BYTES:?Missing squashfs fio file size}
     profile=${SQUASHFS_FIO_PROFILE:?Missing squashfs fio image profile}
-    case "$profile" in gzip|plain) ;; *) exit 1 ;; esac
+    case "$profile" in gzip|plain|lz4) ;; *) exit 1 ;; esac
     case "$workload" in read|randread) ;; *) exit 1 ;; esac
     case "$file_bytes" in ''|*[!0-9]*) exit 1 ;; esac
     [ "$file_bytes" -ge 10485760 ] && [ $((file_bytes % 4096)) -eq 0 ]

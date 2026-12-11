@@ -62,7 +62,7 @@ MKSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 UNSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/unsquashfs
 # Host-side fio dataset and images for the squashfs performance lane.
 SQUASHFS_FIO_DIR ?= $(BUILD_DIR)/squashfs-fio
-SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,gzip)
+SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,$(if $(filter %_lz4,$(BENCHMARK)),lz4,gzip))
 include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
@@ -279,6 +279,7 @@ squashfs-fio-image: $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 	case "$$profile" in \
 		gzip) comp_opts=(-comp gzip) ;; \
 		plain) comp_opts=(-comp gzip -noI -noD) ;; \
+		lz4) comp_opts=(-comp lz4) ;; \
 		*) echo "Unsupported squashfs fio profile: $$profile" >&2; exit 1 ;; \
 	esac; \
 	work_dir="$(SQUASHFS_FIO_DIR)"; \

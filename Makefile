@@ -192,7 +192,7 @@ endif
 ifneq ($(BENCHMARK), none)
 ifneq ($(filter fio/squashfs_%,$(BENCHMARK)),)
 SQUASHFS_FIO_DIR ?= $(abspath test/initramfs/build/squashfs-fio)
-SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,gzip)
+SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,$(if $(filter %_lz4,$(BENCHMARK)),lz4,gzip))
 ifneq ($(filter %_$(SQUASHFS_FIO_PROFILE),$(BENCHMARK)),$(BENCHMARK))
 $(error SQUASHFS_FIO_PROFILE must match the selected benchmark)
 endif
