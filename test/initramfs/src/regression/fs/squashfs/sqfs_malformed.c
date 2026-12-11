@@ -2,8 +2,9 @@
 
 /*
  * Squashfs failure behaviour: a bad magic number is rejected at mount, the
- * fixed metadata length of zero is rejected with EIO, and concurrent readers
- * see the same bytes as a single reader.
+ * fixed metadata length of zero is rejected with EIO, the LZ4 option images
+ * are rejected with EINVAL, and concurrent readers see the same bytes as a
+ * single reader.
  */
 
 #define _GNU_SOURCE
@@ -140,6 +141,27 @@ FN_TEST(metadata_length_zero)
 	 */
 	SKIP_TEST_IF(!image_present);
 	TEST_ERRNO(sqfs_mount("seven_meta_len_zero.sqfs"), EIO);
+	sqfs_umount();
+}
+END_TEST()
+
+/*
+ * The three LZ4 option probes: a missing compression-options flag (L-09), an
+ * options block truncated below its 8-byte payload (L-10) and an options
+ * version other than 1 (L-11). Every mount must fail with EINVAL and leave no
+ * half-mounted state behind.
+ */
+FN_TEST(lz4_mount_errors)
+{
+	SKIP_TEST_IF(!image_present);
+
+	TEST_ERRNO(sqfs_mount("lz4_options_absent.sqfs"), EINVAL);
+	sqfs_umount();
+
+	TEST_ERRNO(sqfs_mount("lz4_options_truncated.sqfs"), EINVAL);
+	sqfs_umount();
+
+	TEST_ERRNO(sqfs_mount("lz4_bad_options_version.sqfs"), EINVAL);
 	sqfs_umount();
 }
 END_TEST()

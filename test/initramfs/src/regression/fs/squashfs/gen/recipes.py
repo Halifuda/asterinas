@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Image recipes and input trees for the retained seven-image corpus.
+"""Image recipes and input trees for the retained fifteen-image corpus.
 
 gen_images.py adds the fixed options (noappend, all-root, one processor, the
 frozen timestamps, the pseudo file and no progress); an entry here lists only
 the per-image switches. source_tree.py supplies the slice-zero tree and its
 pseudo file; prepare() writes the fragment, sparse and xattr trees. post_build()
 applies the two xattr-index patches that four_mixed.sqfs carries in the
-checked-in manifest and derives bad_magic and seven_meta_len_zero.
+checked-in manifest and derives the five malformed images: bad_magic,
+seven_meta_len_zero and the three LZ4 option probes.
 """
 
 import hashlib
@@ -326,6 +327,35 @@ IMAGES = {
         "options": (["-b", "4096", "-comp", "gzip", "-noI", "-noX"] +
                     _p(MIXED_PSEUDO_ARGS)),
     },
+    "lz4_one_frag.sqfs": {
+        "source": "frag",
+        "pseudo": "frag.pseudo",
+        "options": ["-comp", "lz4"],
+    },
+    "lz4_b4k_holes.sqfs": {
+        "source": FOUR_K,
+        "pseudo": FOUR_K + ".pseudo",
+        "options": ["-comp", "lz4", "-b", "4096", "-no-fragments"],
+    },
+    "lz4_b1m_holes.sqfs": {
+        "source": FOUR_K,
+        "pseudo": FOUR_K + ".pseudo",
+        "options": ["-comp", "lz4", "-b", "1M", "-no-fragments"],
+    },
+    "lz4_mixed.sqfs": {
+        "source": MIXED,
+        "pseudo": MIXED + ".pseudo",
+        "options": (["-b", "4096", "-comp", "lz4", "-noI", "-noX"] +
+                    _p(MIXED_PSEUDO_ARGS)),
+    },
+    "lz4_hc_one_frag.sqfs": {
+        "source": "frag",
+        "pseudo": "frag.pseudo",
+        "options": ["-comp", "lz4", "-Xhc"],
+    },
+    "lz4_options_absent.sqfs": {"derived": True},
+    "lz4_bad_options_version.sqfs": {"derived": True},
+    "lz4_options_truncated.sqfs": {"derived": True},
     "bad_magic.sqfs": {"derived": True},
     "seven_meta_len_zero.sqfs": {"derived": True},
 }
@@ -347,9 +377,15 @@ def _patch_xattr_indexes(images_dir):
 
 
 def post_build(out, names):
-    """Applies the four_mixed patches and derives the two malformed images."""
+    """Applies the four_mixed patches and derives the seven malformed images."""
     if "four_mixed.sqfs" in names:
         _patch_xattr_indexes(out)
+    if "lz4_options_absent.sqfs" in names:
+        _mutate.lz4_options_absent(out)
+    if "lz4_bad_options_version.sqfs" in names:
+        _mutate.lz4_options_version(out)
+    if "lz4_options_truncated.sqfs" in names:
+        _mutate.lz4_options_len(out)
     if "bad_magic.sqfs" in names:
         _mutate.bad_magic(out)
     if "seven_meta_len_zero.sqfs" in names:

@@ -2,9 +2,9 @@
 
 /*
  * Squashfs happy-path behaviour: mount and superblock, directory walking,
- * compressed and uncompressed data, fragments, sparse files, special inodes
- * and xattrs. Every expected value comes from the checked-in corpus recipes
- * (gen/recipes.py).
+ * compressed and uncompressed data, fragments, sparse files, special inodes,
+ * xattrs and the LZ4 corpus. Every expected value comes from the checked-in
+ * corpus recipes (gen/recipes.py).
  */
 
 #define _GNU_SOURCE
@@ -44,6 +44,96 @@ static int sqfs_check_eof(const char *relative, long long offset)
 		return 1;
 	}
 	return 0;
+}
+
+/*
+ * Asserts that length bytes from offset are all value. A short read or a
+ * differing byte is a plain failure with errno cleared; only a syscall error
+ * leaves errno set.
+ */
+static int sqfs_check_fill(const char *relative, long long offset,
+			   size_t length, unsigned char value)
+{
+	char path[SQFS_PATH_LEN];
+	unsigned char buffer[4096];
+	size_t total = 0;
+	long long position = offset;
+	int mismatch = 0;
+	int fd;
+
+	if (sqfs_path(path, sizeof(path), relative) != 0)
+		return -1;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	while (total < length) {
+		size_t step = length - total;
+		ssize_t got;
+		size_t index;
+
+		if (step > sizeof(buffer))
+			step = sizeof(buffer);
+		got = pread(fd, buffer, step, position);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return -1;
+		}
+		if (got == 0)
+			break;
+		for (index = 0; index < (size_t)got; index++) {
+			if (buffer[index] != value)
+				mismatch = 1;
+		}
+		total += (size_t)got;
+		position += got;
+	}
+	close(fd);
+	errno = 0;
+	if (total != length)
+		return 1;
+	return mismatch;
+}
+
+/* Asserts that the first length bytes of a file equal want. */
+static int sqfs_check_text(const char *relative, const char *want,
+			   size_t length)
+{
+	char path[SQFS_PATH_LEN];
+	char buffer[64];
+	size_t total = 0;
+	int equal;
+	int fd;
+
+	if (length > sizeof(buffer)) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (sqfs_path(path, sizeof(path), relative) != 0)
+		return -1;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	while (total < length) {
+		ssize_t got = read(fd, buffer + total, length - total);
+
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			return -1;
+		}
+		if (got == 0)
+			break;
+		total += (size_t)got;
+	}
+	close(fd);
+	errno = 0;
+	if (total != length)
+		return 1;
+	equal = memcmp(buffer, want, length) == 0;
+	return equal ? 0 : 1;
 }
 
 FN_TEST(mount_and_superblock)
@@ -413,6 +503,119 @@ FN_TEST(xattrs)
 	TEST_ERRNO(lremovexattr(SQFS_MOUNT_POINT "/a.txt", "user.short"),
 		   EROFS);
 
+	sqfs_umount();
+}
+END_TEST()
+
+/*
+ * LZ4 corpus: the same content read through the LZ4-typed images. The 128 KiB
+ * fragment image checks content and EOF at the corpus block size, the 4 KiB and
+ * 1 MiB images check compressed data blocks whose decoded output must reach the
+ * full block size, the lz4hc image checks the options-flags variant, and the
+ * mixed image checks a multi-metadata-block directory tree plus uncompressed
+ * inode metadata (-noI).
+ */
+FN_TEST(lz4_reads)
+{
+	static const struct {
+		const char *path;
+		size_t size;
+		const char *sha;
+	} shared[] = {
+		{ "/t_shared_a.txt", 100,
+		  "c87efd8ee1c6706fea28a51e83eb504b3c950ffba15a853d33b7dbf2a0e54432" },
+		{ "/t_shared_b.txt", 200,
+		  "617f34e3ced5f6a9d7f715b7c3edfdce49b9b9f3e8419cb25c7160a06c1a22e6" },
+		{ "/t_shared_c.txt", 300,
+		  "04773f8726c81cafcfa1a09a82664b98b00d2021031a1715bca1154f2dad3472" },
+	};
+	static struct sqfs_dirent entries[512];
+	struct statfs fs;
+	struct stat status;
+	size_t count;
+	size_t index;
+	size_t visible;
+
+	SKIP_TEST_IF(!image_present);
+
+	/* L-01..L-03: 128 KiB blocks with one fragment block. */
+	TEST_SUCC(sqfs_mount("lz4_one_frag.sqfs"));
+	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
+	TEST_RES(fs.f_bsize, _ret == SQFS_BLOCK_SIZE);
+	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), 267144, 1, 522,
+			      0),
+		 _ret == 0);
+	TEST_RES(sqfs_check_digest("/t_multi.bin", 0, 267144,
+				   SQFS_T_MULTI_SHA256),
+		 _ret == 0);
+	TEST_RES(
+		sqfs_check_digest(
+			"/t_multi.bin", 262144, 5000,
+			"a6edd52356a8331c3175a419707e78abcd0fed3c5fd3e9755b2e16c65ee9204a"),
+		_ret == 0);
+	TEST_RES(sqfs_check_eof("/t_multi.bin", 267144), _ret == 0);
+	for (index = 0; index < 3; index++)
+		TEST_RES(sqfs_check_digest(shared[index].path, 0,
+					   shared[index].size,
+					   shared[index].sha),
+			 _ret == 0);
+	TEST_RES(sqfs_stat_is("/t_empty.bin", (S_IFREG | 0644), 0, 1, 0, 0),
+		 _ret == 0);
+	TEST_RES(sqfs_check_eof("/t_empty.bin", 0), _ret == 0);
+	TEST_SUCC(sqfs_readdir("/", entries, 512, &count));
+	TEST_RES(count, _ret == 8);
+	sqfs_umount();
+
+	/* L-06: the lz4hc options flags change only the options word. */
+	TEST_SUCC(sqfs_mount("lz4_hc_one_frag.sqfs"));
+	TEST_RES(sqfs_check_digest("/t_multi.bin", 0, 267144,
+				   SQFS_T_MULTI_SHA256),
+		 _ret == 0);
+	TEST_RES(sqfs_check_digest("/t_shared_c.txt", 0, 300, shared[2].sha),
+		 _ret == 0);
+	sqfs_umount();
+
+	/* L-04: 4 KiB compressed data blocks, no fragments. */
+	TEST_SUCC(sqfs_mount("lz4_b4k_holes.sqfs"));
+	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
+	TEST_RES(fs.f_bsize, _ret == 4096);
+	TEST_RES(sqfs_check_fill("/f_eof5000", 0, 5000, 'E'), _ret == 0);
+	TEST_RES(sqfs_check_eof("/f_eof5000", 5000), _ret == 0);
+	TEST_RES(sqfs_check_fill("/f_midhole16k", 0, 4096, 'M'), _ret == 0);
+	TEST_RES(sqfs_check_fill("/f_midhole16k", 4096, 8192, 0), _ret == 0);
+	TEST_RES(sqfs_check_fill("/f_midhole16k", 12288, 4096, 'N'), _ret == 0);
+	sqfs_umount();
+
+	/* L-05: 1 MiB compressed data blocks; the decode must span 1 MiB. */
+	TEST_SUCC(sqfs_mount("lz4_b1m_holes.sqfs"));
+	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
+	TEST_RES(fs.f_bsize, _ret == 1048576);
+	TEST_RES(sqfs_check_fill("/f_bighole12m", 0, 4096, 'G'), _ret == 0);
+	TEST_RES(sqfs_check_fill("/f_bighole12m", 1048576, 4096, 0), _ret == 0);
+	TEST_RES(sqfs_check_eof("/f_bighole12m", 12582912), _ret == 0);
+	sqfs_umount();
+
+	/*
+	 * L-07 and the metadata half of L-08: the inode metadata is stored
+	 * uncompressed (-noI), while the directory metadata and the data blocks
+	 * are LZ4. The 400-entry directory therefore crosses metadata blocks.
+	 */
+	TEST_SUCC(sqfs_mount("lz4_mixed.sqfs"));
+	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
+	TEST_RES(fs.f_bsize, _ret == 4096);
+	TEST_SUCC(sqfs_readdir("/bigdir", entries, 512, &count));
+	visible = 0;
+	for (index = 0; index < count; index++) {
+		if (strcmp(entries[index].name, ".") != 0 &&
+		    strcmp(entries[index].name, "..") != 0)
+			visible++;
+	}
+	TEST_RES(visible, _ret == 400);
+	TEST_RES(sqfs_check_text("/bigdir/d399", "e\n", 2), _ret == 0);
+	TEST_RES(sqfs_check_text("/a.txt", "alpha\n", 6), _ret == 0);
+	TEST_RES(lstat(SQFS_MOUNT_POINT "/a.txt", &status), _ret == 0);
+	TEST_RES(status.st_size, _ret == 6);
+	TEST_RES((unsigned int)status.st_mode, _ret == (S_IFREG | 0644));
 	sqfs_umount();
 }
 END_TEST()

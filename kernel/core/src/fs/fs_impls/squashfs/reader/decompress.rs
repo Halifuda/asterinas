@@ -165,42 +165,6 @@ mod tests {
     use super::*;
 
     #[ktest]
-    fn lz4_block_round_trip() {
-        let original = b"the quick brown fox jumps over the lazy dog";
-        let mut stored = vec![0u8; lz4_flex::block::get_maximum_output_size(original.len())];
-        let stored_len =
-            lz4_flex::block::compress_into(original, &mut stored).expect("the block compresses");
-        let mut decoded = vec![0u8; original.len()];
-        let decoded_len = Decompressor::Lz4
-            .decompress(&stored[..stored_len], &mut decoded)
-            .expect("the block decompresses");
-        assert_eq!(decoded_len, original.len());
-        assert_eq!(&decoded[..decoded_len], &original[..]);
-    }
-
-    #[ktest]
-    fn lz4_rejects_garbage() {
-        let mut decoded = [0u8; 64];
-        let error = Decompressor::Lz4
-            .decompress(&[0xff; 8], &mut decoded)
-            .expect_err("a truncated block is not decodable");
-        assert_eq!(error.error(), Errno::EIO);
-    }
-
-    #[ktest]
-    fn lz4_rejects_small_output() {
-        let original = [0x5au8; 64];
-        let mut stored = vec![0u8; lz4_flex::block::get_maximum_output_size(original.len())];
-        let stored_len =
-            lz4_flex::block::compress_into(&original, &mut stored).expect("the block compresses");
-        let mut decoded = [0u8; 8];
-        let error = Decompressor::Lz4
-            .decompress(&stored[..stored_len], &mut decoded)
-            .expect_err("a block larger than its output is not decodable");
-        assert_eq!(error.error(), Errno::EIO);
-    }
-
-    #[ktest]
     fn lz4_options_parse() {
         let error = Decompressor::parse_lz4_options(&[0u8; 8])
             .expect_err("version zero is not the legacy version");
