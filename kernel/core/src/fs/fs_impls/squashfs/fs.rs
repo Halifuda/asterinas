@@ -2,11 +2,9 @@
 
 //! The Squashfs filesystem: one instance's state and the validation a mount performs.
 //!
-//! One [`Squashfs`] value is one filesystem instance, built at mount and living as long
-//! as it: the opened image, the decompression handle, the metadata and data caches, the
-//! block-list index, the id, fragment, and xattr id tables, and the inode cache. Inodes
-//! point back at it weakly, so it outlives them and dies with the mount. A mount either
-//! yields a whole value or fails.
+//! One [`Squashfs`] value is one filesystem instance: the opened image, the decompression
+//! handle, the metadata and data caches, the block-list index, the id, fragment, and xattr
+//! id tables, and the inode cache.
 
 #![short_vis_path::add(squashfs)]
 
@@ -16,13 +14,17 @@ use aster_block::BlockDevice;
 use device_id::DeviceId;
 
 use super::{
-    format::{dir::MAX_NAME_LEN, inode::InodeRef, superblock::SuperBlock},
+    format::{
+        dir::MAX_NAME_LEN,
+        inode::{InodeKind, InodeRef},
+        superblock::SuperBlock,
+    },
     fs_type::SQUASHFS_NAME,
     inode::SquashfsInode,
     inode_cache::InodeCache,
     reader::{
-        DataCache, Decompressor, FragmentTable, GZIP_COMPRESSION_ID, IdTable, Image, InodeRecord,
-        MetaIndex, MetadataCache, MetadataReader, MetadataRef, XattrIdTable,
+        DataCache, Decompressor, FragmentTable, IdTable, Image, InodeRecord, MetaIndex,
+        MetadataCache, MetadataReader, ReadContext, XattrIdTable,
     },
 };
 use crate::{
@@ -37,9 +39,9 @@ use crate::{
 pub(in squashfs) struct Squashfs {
     /// The id of the device the image was opened on.
     device_id: DeviceId,
-    /// The opened image, whose superblock bounds every read.
+    /// The opened image; its superblock's `stored_bytes` limits every read.
     image: Image,
-    /// The handle that inflates stored metadata and data blocks.
+    /// The handle that decompresses stored metadata and data blocks.
     decompressor: Decompressor,
     /// The cache of decoded metadata blocks that every table reader shares.
     metadata_cache: MetadataCache,
@@ -47,9 +49,9 @@ pub(in squashfs) struct Squashfs {
     data_cache: DataCache,
     /// The index that shortens a long walk through a file's block list.
     meta_index: MetaIndex,
-    /// The id table that names owners and groups.
+    /// The id table that maps owner and group indexes to user and group ids.
     ids: IdTable,
-    /// The fragment table that names fragment blocks.
+    /// The fragment table that indexes the blocks holding fragment tails.
     fragments: FragmentTable,
     /// The xattr id table, absent when the image states none.
     xattrs: Option<XattrIdTable>,
@@ -57,29 +59,20 @@ pub(in squashfs) struct Squashfs {
     root: InodeRecord,
     /// The cache that keeps one inode object per image record.
     inode_cache: InodeCache,
-    /// The VFS event statistics this mount reports.
     fs_event_stats: FsEventSubscriberStats,
-    /// The weak self-reference that inodes upgrade to reach the mount.
     self_weak: Weak<Squashfs>,
 }
 
 impl Squashfs {
     /// Opens the image and builds the mount.
     ///
-    /// The compression id must be gzip, and the tables load before the root inode, whose
-    /// record names entries in them: a table that does not load, a root record that does
-    /// not decode, and an id or fragment the record names but the tables lack all fail the
-    /// mount.
+    /// Only the gzip compression id is accepted for now; any other id fails with `EINVAL`.
+    /// The tables load before the root inode, whose record refers to entries in them.
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
         let device_id = device.id();
         let image = Image::open(device)?;
 
-        let compression_id = image.super_block().compression_id();
-        if compression_id != GZIP_COMPRESSION_ID {
-            return_errno_with_message!(Errno::EINVAL, "the compression id is not gzip");
-        }
-
-        let decompressor = Decompressor::new(compression_id);
+        let decompressor = Decompressor::new(image.super_block().compression_id())?;
         let metadata_cache = MetadataCache::new();
         let data_cache = DataCache::new(image.super_block().block_size());
         let meta_index = MetaIndex::new(image.super_block().inode_table_start());
@@ -87,10 +80,9 @@ impl Squashfs {
         let fragments = FragmentTable::load(&image)?;
         let xattrs = XattrIdTable::load(&image)?;
 
+        let context = ReadContext::new(&image, &metadata_cache, &decompressor, &data_cache);
         let root = Self::read_checked_record_from(
-            &image,
-            &metadata_cache,
-            &decompressor,
+            context,
             &fragments,
             &ids,
             image.super_block().root_inode(),
@@ -113,77 +105,62 @@ impl Squashfs {
         }))
     }
 
-    /// Reads an inode record from this mount and checks the tables its fields name.
+    /// Reads an inode record from this mount and checks the tables its fields refer to.
     pub(in squashfs) fn read_checked_record(&self, reference: InodeRef) -> Result<InodeRecord> {
-        Self::read_checked_record_from(
-            self.image(),
-            self.metadata_cache(),
-            self.decompressor(),
-            self.fragments(),
-            self.ids(),
-            reference,
+        Self::read_checked_record_from(self.read_context(), self.fragments(), self.ids(), reference)
+    }
+
+    /// Returns the mount's read path, borrowed from the mount.
+    pub(in squashfs) fn read_context(&self) -> ReadContext<'_> {
+        ReadContext::new(
+            &self.image,
+            &self.metadata_cache,
+            &self.decompressor,
+            &self.data_cache,
         )
     }
 
-    /// Reads an inode record and checks the tables its fields name, taking those tables as
-    /// arguments so a mount can use it before the mount value exists.
+    /// Reads an inode record and checks the tables its fields refer to, taking those tables
+    /// as arguments so a mount can use it before the mount value exists.
     fn read_checked_record_from(
-        image: &Image,
-        metadata_cache: &MetadataCache,
-        decompressor: &Decompressor,
+        context: ReadContext<'_>,
         fragments: &FragmentTable,
         ids: &IdTable,
         reference: InodeRef,
     ) -> Result<InodeRecord> {
-        let position =
-            MetadataRef::from_inode_ref(reference, image.super_block().inode_table_start())
-                .ok_or_else(|| {
-                    Error::with_message(
-                        Errno::EIO,
-                        "the inode reference lies past its metadata block",
-                    )
-                })?;
-        let mut reader = MetadataReader::new(image, metadata_cache, decompressor, position);
-        let record = InodeRecord::read(&mut reader, image.super_block())?;
-        record.validate_fragment(fragments, image, metadata_cache, decompressor)?;
-        let _ = ids.value(
-            record.header().uid_index(),
-            image,
-            metadata_cache,
-            decompressor,
-        )?;
-        let _ = ids.value(
-            record.header().gid_index(),
-            image,
-            metadata_cache,
-            decompressor,
-        )?;
+        let position = reference
+            .to_metadata_ref(context.image().super_block().inode_table_start())
+            .ok_or_else(|| {
+                Error::with_message(
+                    Errno::EIO,
+                    "the inode reference lies past its metadata block",
+                )
+            })?;
+        let mut reader = MetadataReader::new(context, position);
+        let record = InodeRecord::read(&mut reader, context.image().super_block())?;
+        if matches!(record.kind(), InodeKind::File | InodeKind::ExtendedFile) {
+            record.file().validate_fragment(fragments, context)?;
+        }
+        Self::resolve_owner_ids(ids, &record, context)?;
         Ok(record)
+    }
+
+    /// Resolves the inode's owner and group indexes; an index past the table fails at stat or
+    /// open rather than on first owner lookup.
+    fn resolve_owner_ids(
+        ids: &IdTable,
+        record: &InodeRecord,
+        context: ReadContext<'_>,
+    ) -> Result<()> {
+        let header = record.header();
+        ids.value(header.uid_index(), context)?;
+        ids.value(header.gid_index(), context)?;
+        Ok(())
     }
 
     /// Returns the id of the device the image was opened on.
     pub(in squashfs) fn device_id(&self) -> DeviceId {
         self.device_id
-    }
-
-    /// Returns the opened image.
-    pub(in squashfs) fn image(&self) -> &Image {
-        &self.image
-    }
-
-    /// Returns the mount's decompressor.
-    pub(in squashfs) fn decompressor(&self) -> &Decompressor {
-        &self.decompressor
-    }
-
-    /// Returns the mount's metadata cache.
-    pub(in squashfs) fn metadata_cache(&self) -> &MetadataCache {
-        &self.metadata_cache
-    }
-
-    /// Returns the mount's data cache.
-    pub(in squashfs) fn data_cache(&self) -> &DataCache {
-        &self.data_cache
     }
 
     /// Returns the mount's block-list index.

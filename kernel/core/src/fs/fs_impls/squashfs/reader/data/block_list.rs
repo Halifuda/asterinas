@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! A regular file's block list and the data blocks it names.
+//! A regular file's block list and the data blocks it refers to.
 //!
-//! A file's data is a list of per-block lengths that follows its inode record, one 4-byte
-//! entry per block, possibly spanning metadata blocks. The first block sits at the record's
-//! stated position and each later one right after the previous; an all-zero entry is
-//! sparse, and a zero length with the uncompressed bit set is EIO.
+//! The list holds one 4-byte length per block, following the inode record and possibly
+//! spanning metadata blocks. The first data block sits at the record's stated position and
+//! each later one right after the previous; an all-zero entry is sparse, and a zero length
+//! with the uncompressed bit set is malformed (see [`DataBlockKind::ZeroLength`]).
 //! Blocks are read through [`DataBlockDescriptor::load`], never from the image directly.
 
 #![short_vis_path::add(squashfs)]
@@ -13,12 +13,10 @@
 use super::{
     super::{
         super::format::{block::BlockListEntry, superblock::ImageOffset},
-        decompress::Decompressor,
-        image::Image,
+        context::ReadContext,
         metadata::MetadataReader,
-        metadata_cache::MetadataCache,
     },
-    data_cache::{BlockHold, BlockKey, DataCache},
+    data_cache::{BlockHold, BlockKey},
     meta_index::{BlockListStart, MetaIndexPosition},
 };
 use crate::prelude::*;
@@ -38,7 +36,8 @@ pub(in squashfs) enum DataBlockKind {
     Sparse,
     /// A block that states stored bytes to fetch.
     Stored,
-    /// No stored bytes with the uncompressed bit set: the entry is malformed.
+    /// A zero stored length with the uncompressed bit set: neither a stored block (it has
+    /// no bytes) nor the all-zero sparse entry, so the block list is malformed.
     ZeroLength,
 }
 
@@ -59,10 +58,9 @@ impl DataBlockDescriptor {
         self.is_uncompressed
     }
 
-    /// Returns the kind the block's stored length and uncompressed flag name.
+    /// Returns the kind the block's stored length and uncompressed flag indicate.
     ///
-    /// A zero stored length alone is not sparse: a zero length with the uncompressed
-    /// bit set states a stored block of no bytes.
+    /// A zero stored length is sparse only when the uncompressed bit is clear.
     pub(in squashfs) fn kind(&self) -> DataBlockKind {
         if self.stored_len > 0 {
             DataBlockKind::Stored
@@ -73,16 +71,11 @@ impl DataBlockDescriptor {
         }
     }
 
-    pub(in squashfs) fn load<'c>(
-        &self,
-        cache: &'c DataCache,
-        image: &Image,
-        decompressor: &Decompressor,
-    ) -> Result<BlockHold<'c>> {
+    pub(in squashfs) fn load<'c>(&self, context: ReadContext<'c>) -> Result<BlockHold<'c>> {
         let key = BlockKey::new(self.data_block_start(), self.expected_len());
-        cache.fetch(
-            image,
-            decompressor,
+        context.data_cache().fetch(
+            context.image(),
+            context.decompressor(),
             key,
             self.stored_len(),
             self.is_uncompressed(),
@@ -101,14 +94,12 @@ pub(in squashfs) struct BlockListCursor<'a> {
 
 impl<'a> BlockListCursor<'a> {
     pub(in squashfs) fn new(
-        image: &'a Image,
-        cache: &'a MetadataCache,
-        decompressor: &'a Decompressor,
+        context: ReadContext<'a>,
         block_list: &BlockListStart,
         last_expected_len: usize,
         start: Option<MetaIndexPosition>,
     ) -> Self {
-        let block_size = image.super_block().block_size();
+        let block_size = context.image().super_block().block_size();
         let block_count = block_list.block_count();
         let (blocks_left, block_list_position, data_block_position) = match start {
             Some(position) => {
@@ -127,7 +118,7 @@ impl<'a> BlockListCursor<'a> {
         };
 
         Self {
-            reader: MetadataReader::new(image, cache, decompressor, block_list_position),
+            reader: MetadataReader::new(context, block_list_position),
             data_block_position,
             blocks_left,
             block_size,

@@ -13,11 +13,14 @@
 
 use ostd::const_assert;
 
-use super::{superblock::ImageOffset, table_ref::TableRef};
+use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
 use crate::prelude::Pod;
 
 /// The image's no-attribute marker in an inode's xattr index field.
 pub(in squashfs) const NO_XATTR_INDEX: u32 = 0xffff_ffff;
+
+/// The image's no-fragment marker in a file inode's fragment index field.
+pub(in squashfs) const NO_FRAGMENT_MARKER: u32 = 0xffff_ffff;
 
 /// The kinds a directory entry's type word names, in 1-based order.
 const DIR_ENTRY_KINDS: [InodeKind; 7] = [
@@ -110,6 +113,18 @@ impl InodeRef {
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.0.in_block_offset()
     }
+
+    /// Resolves the reference against the inode table's image position.
+    pub(in squashfs) fn to_metadata_ref(
+        self,
+        inode_table_start: ImageOffset,
+    ) -> Option<MetadataRef> {
+        MetadataRef::from_relative(
+            self.inode_table_offset(),
+            self.in_block_offset(),
+            inode_table_start,
+        )
+    }
 }
 
 /// The 16-byte header that opens every inode record.
@@ -194,9 +209,6 @@ pub(in squashfs) struct RegInode {
 }
 
 impl RegInode {
-    /// The fragment index that says the file keeps no tail in a fragment block.
-    pub(in squashfs) const NO_FRAGMENT_MARKER: u32 = 0xffff_ffff;
-
     /// Decodes the body from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != size_of::<Self>() {
@@ -228,17 +240,12 @@ impl RegInode {
 
     /// Returns whether the file keeps its tail in a fragment block.
     fn has_fragment(&self) -> bool {
-        self.fragment_index() != Self::NO_FRAGMENT_MARKER
+        self.fragment_index() != NO_FRAGMENT_MARKER
     }
 
     /// Returns the number of data blocks the file's block list holds.
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
-        let file_size = self.file_size() as usize;
-        if self.has_fragment() {
-            file_size / block_size
-        } else {
-            file_size.div_ceil(block_size)
-        }
+        data_block_count(u64::from(self.file_size()), self.has_fragment(), block_size)
     }
 
     /// Returns the decoded length of the file's last data block.
@@ -246,14 +253,7 @@ impl RegInode {
     /// The last block is full when a fragment holds the tail, and when the length
     /// divides the block size.
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
-        if self.has_fragment() {
-            return block_size;
-        }
-        let file_size = self.file_size() as usize;
-        match file_size % block_size {
-            0 if file_size != 0 => block_size,
-            remainder => remainder,
-        }
+        last_block_expected_len(u64::from(self.file_size()), self.has_fragment(), block_size)
     }
 }
 
@@ -275,7 +275,7 @@ pub(in squashfs) struct LRegInode {
     sparse: u64,
     /// The hard link count the image states.
     nlink: u32,
-    /// The fragment index, or `RegInode::NO_FRAGMENT_MARKER` when the file has no fragment.
+    /// The fragment index, or `NO_FRAGMENT_MARKER` when the file has no fragment.
     fragment_index: u32,
     /// The tail's byte offset inside the fragment block.
     fragment_in_block_offset: u32,
@@ -322,6 +322,24 @@ impl LRegInode {
         self.fragment_in_block_offset
     }
 
+    /// Returns the number of data blocks the file's block list holds.
+    pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
+        data_block_count(
+            self.file_size(),
+            self.fragment_index() != NO_FRAGMENT_MARKER,
+            block_size,
+        )
+    }
+
+    /// Returns the decoded length of the file's last data block.
+    pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
+        last_block_expected_len(
+            self.file_size(),
+            self.fragment_index() != NO_FRAGMENT_MARKER,
+            block_size,
+        )
+    }
+
     /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
@@ -329,6 +347,33 @@ impl LRegInode {
 }
 
 const_assert!(size_of::<LRegInode>() == 40);
+
+/// Returns the number of data blocks the block list holds.
+///
+/// A fragment holds the tail, so a fragmented file's count truncates rather than rounds up.
+fn data_block_count(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
+    let file_size = file_size as usize;
+    if has_fragment {
+        file_size / block_size
+    } else {
+        file_size.div_ceil(block_size)
+    }
+}
+
+/// Returns the decoded length of the last data block.
+///
+/// A fragmented file's last listed block is full, and so is an unfragmented one whose
+/// non-zero length divides the block size.
+fn last_block_expected_len(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
+    if has_fragment {
+        return block_size;
+    }
+    let file_size = file_size as usize;
+    match file_size % block_size {
+        0 if file_size != 0 => block_size,
+        remainder => remainder,
+    }
+}
 
 /// The basic directory's body.
 ///

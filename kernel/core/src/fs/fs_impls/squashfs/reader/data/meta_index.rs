@@ -14,12 +14,11 @@
 use super::super::{
     super::format::{
         block::{BlockListEntry, METADATA_BLOCK_SIZE},
+        metadata_ref::MetadataRef,
         superblock::ImageOffset,
     },
-    decompress::Decompressor,
-    image::Image,
-    metadata::{MetadataReader, MetadataRef},
-    metadata_cache::MetadataCache,
+    context::ReadContext,
+    metadata::MetadataReader,
 };
 use crate::prelude::*;
 
@@ -32,7 +31,7 @@ const ENTRIES_PER_SLOT: usize = 127;
 /// How many slots the index keeps.
 const SLOT_COUNT: usize = 8;
 
-/// The largest number of steps one point may skip.
+/// The largest number of metadata blocks between two points.
 const MAX_SKIP: usize = 7;
 
 /// The mount's index of a large file's block list, holding a few slots of points.
@@ -57,14 +56,14 @@ impl MetaIndex {
         inode_number: u32,
         block_list: &BlockListStart,
         target_block: usize,
-        image: &Image,
-        cache: &MetadataCache,
-        decompressor: &Decompressor,
+        context: ReadContext<'_>,
     ) -> Result<Option<MetaIndexPosition>> {
         if target_block >= block_list.block_count() {
             return Ok(None);
         }
 
+        // A point is recorded every `skip` metadata blocks, i.e. every `step` block list
+        // entries, so the target is addressed by its step index.
         let skip = Self::skip(block_list.block_count());
         let step = skip * ITEMS_PER_METADATA_BLOCK;
         let scaled_target = target_block / step;
@@ -73,6 +72,8 @@ impl MetaIndex {
             return Ok(None);
         }
 
+        // Fill one slot at a time; a slot that cannot reach the target leaves its last
+        // point as the floor for the next claim.
         let mut from: Option<MetaIndexPosition> = None;
         loop {
             let lower_scaled = match from {
@@ -84,9 +85,7 @@ impl MetaIndex {
             else {
                 return Ok(from);
             };
-            let Some(point) =
-                claim.fill(block_list, from, target_block, image, cache, decompressor)?
-            else {
+            let Some(point) = claim.fill(block_list, from, target_block, context)? else {
                 return Ok(from);
             };
 
@@ -106,6 +105,8 @@ impl MetaIndex {
         (blocks / ((ENTRIES_PER_SLOT + 1) * ITEMS_PER_METADATA_BLOCK) + 1).min(MAX_SKIP)
     }
 
+    /// Locks a slot for the lookup: the one already covering the range, or a free slot,
+    /// which then starts a fresh point set.
     fn acquire(
         &self,
         inode_number: u32,
@@ -165,12 +166,14 @@ impl MetaIndex {
     }
 }
 
+/// The slots and the slot a fresh claim tries first, in round-robin order.
 struct MetaIndexState {
     slots: Option<Box<[MetaSlot; SLOT_COUNT]>>,
     next: usize,
 }
 
 impl MetaIndexState {
+    /// Returns the slot whose recorded points cover the scaled range, if one does.
     fn locate(
         &self,
         inode_number: u32,
@@ -205,6 +208,8 @@ impl MetaIndexState {
     }
 }
 
+/// One slot: up to [`ENTRIES_PER_SLOT`] points of one block list, plus the identity that
+/// lets a later lookup reuse them.
 struct MetaSlot {
     inode_number: u32,
     first_scaled_block: usize,
@@ -248,6 +253,7 @@ struct MetaSlotPoints {
     points: [MetaEntry; ENTRIES_PER_SLOT],
 }
 
+/// A recorded point as stored: its data block's start and its block list entry's position.
 struct MetaEntry {
     data_block_start: ImageOffset,
     inode_table_offset: u32,
@@ -307,7 +313,7 @@ impl MetaIndexPosition {
     }
 }
 
-/// Where a file's block list starts and how many blocks it names.
+/// Where a file's block list starts and how many blocks it holds.
 #[derive(Clone, Copy, Debug)]
 pub(in squashfs) struct BlockListStart {
     block_count: usize,
@@ -341,6 +347,7 @@ impl BlockListStart {
     }
 }
 
+/// A locked slot being filled; dropping the claim releases the slot.
 struct MetaIndexClaim<'a> {
     index: &'a MetaIndex,
     slot: usize,
@@ -375,9 +382,7 @@ impl MetaIndexClaim<'_> {
         block_list: &BlockListStart,
         from: Option<MetaIndexPosition>,
         target_block: usize,
-        image: &Image,
-        cache: &MetadataCache,
-        decompressor: &Decompressor,
+        context: ReadContext<'_>,
     ) -> Result<Option<MetaIndexPosition>> {
         let step = self.skip * ITEMS_PER_METADATA_BLOCK;
         let scaled_target = target_block / step;
@@ -429,8 +434,8 @@ impl MetaIndexClaim<'_> {
         };
 
         // Each turn reads one step of entries and records a point at the block reached.
-        let block_size = image.super_block().block_size();
-        let mut reader = MetadataReader::new(image, cache, decompressor, block_list_position);
+        let block_size = context.image().super_block().block_size();
+        let mut reader = MetadataReader::new(context, block_list_position);
         let mut buffer = vec![0u8; step * BlockListEntry::SIZE];
         let mut entries = self.points.lock().entries;
         let mut point = None;
@@ -559,7 +564,10 @@ mod tests {
         super::{
             super::{
                 super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
-                decompress::GZIP_COMPRESSION_ID,
+                context::ReadContext,
+                decompress::{Decompressor, GZIP_COMPRESSION_ID},
+                image::Image,
+                metadata_cache::MetadataCache,
             },
             block_list::{BlockListCursor, DataBlockDescriptor},
             data_cache::{BlockKey, DataCache},
@@ -652,7 +660,7 @@ mod tests {
         block_count: usize,
         /// The image position where the block list's first entry starts.
         block_list_position: ImageOffset,
-        /// The image position of the first data block the list's entries name.
+        /// The image position of the first data block the list's entries refer to.
         data_block_start: ImageOffset,
     }
 
@@ -686,7 +694,7 @@ mod tests {
         let data_block_start = second_metadata_start + block_bytes;
         let stored_bytes = data_block_start;
 
-        // The superblock names the inode table at the block list's first metadata block,
+        // The superblock places the inode table at the block list's first metadata block,
         // and the directory table right after the list's two metadata blocks.
         // The field offsets are the format's own, written out here so that this fixture
         // and the record's layout are two independent statements of the same contract.
@@ -758,7 +766,7 @@ mod tests {
     /// Drives one target block through the slotted, exhausted, and below-first-step paths.
     ///
     /// The three paths must return the same block list entries as a walk from the
-    /// list's first entry, and name the same block descriptor. The entries come from a
+    /// list's first entry, and yield the same block descriptor. The entries come from a
     /// synthetic image on a `MetaIndexMemoryDisk` (`meta_index_image`), so the test
     /// needs no mount or file on disk, only the image it reads them from.
     #[ktest]
@@ -772,21 +780,19 @@ mod tests {
             fixture.data_block_start,
         );
         let cache = MetadataCache::new();
-        let decompressor = Decompressor::new(image.super_block().compression_id());
+        let decompressor =
+            Decompressor::new(image.super_block().compression_id()).expect("gzip is supported");
         let index = MetaIndex::new(image.super_block().inode_table_start());
         let block_size = image.super_block().block_size();
+        let data_cache = DataCache::new(block_size);
+        let context = ReadContext::new(image, &cache, &decompressor, &data_cache);
         let entry_size = BlockListEntry::SIZE;
 
         // The baseline: every block list entry, read in order from the first one.
         let mut sequential = vec![0u8; fixture.block_count * entry_size];
-        MetadataReader::new(
-            image,
-            &cache,
-            &decompressor,
-            block_list.block_list_position(),
-        )
-        .read_exact(&mut sequential)
-        .expect("the synthetic block list spans two metadata blocks");
+        MetadataReader::new(context, block_list.block_list_position())
+            .read_exact(&mut sequential)
+            .expect("the synthetic block list spans two metadata blocks");
 
         let path_at = |target: usize| {
             let state = index.state.lock();
@@ -800,13 +806,13 @@ mod tests {
                     assert_eq!(
                         point.data_block_index(),
                         target,
-                        "an index point must name the target block"
+                        "an index point must match the target block"
                     );
                     (point.block_list_position(), 0)
                 }
                 None => (block_list.block_list_position(), target),
             };
-            let mut reader = MetadataReader::new(image, &cache, &decompressor, position);
+            let mut reader = MetadataReader::new(context, position);
             if skip > 0 {
                 let mut skipped = vec![0u8; skip * entry_size];
                 reader
@@ -821,29 +827,27 @@ mod tests {
         };
 
         // Advance a cursor from `start` to the target block, as the page reader does.
-        let descriptor_at = |start: Option<MetaIndexPosition>,
-                             target: usize|
-         -> DataBlockDescriptor {
-            let mut cursor =
-                BlockListCursor::new(image, &cache, &decompressor, &block_list, block_size, start);
-            let mut current = start.map_or(0, |point| point.data_block_index());
-            while current < target {
+        let descriptor_at =
+            |start: Option<MetaIndexPosition>, target: usize| -> DataBlockDescriptor {
+                let mut cursor = BlockListCursor::new(context, &block_list, block_size, start);
+                let mut current = start.map_or(0, |point| point.data_block_index());
+                while current < target {
+                    cursor
+                        .next_block()
+                        .expect("the block list reaches the target block")
+                        .expect("the target block follows the cursor");
+                    current += 1;
+                }
                 cursor
                     .next_block()
                     .expect("the block list reaches the target block")
-                    .expect("the target block follows the cursor");
-                current += 1;
-            }
-            cursor
-                .next_block()
-                .expect("the block list reaches the target block")
-                .expect("the target block exists")
-        };
+                    .expect("the target block exists")
+            };
 
         // Below the first step: no slot is consulted and the walk starts at the first entry.
         let below_target = 1000;
         let below_start = index
-            .position(1, &block_list, below_target, image, &cache, &decompressor)
+            .position(1, &block_list, below_target, context)
             .expect("the below-first-step lookup reads no block list");
         assert_eq!(
             path_at(below_target),
@@ -864,7 +868,7 @@ mod tests {
         // A free slot at one full step: the walk resumes at the target block.
         let slotted_target = ITEMS_PER_METADATA_BLOCK;
         let slotted_start = index
-            .position(2, &block_list, slotted_target, image, &cache, &decompressor)
+            .position(2, &block_list, slotted_target, context)
             .expect("the slotted lookup reads the block list")
             .expect("a free slot resumes at the target block");
         assert_eq!(
@@ -875,7 +879,7 @@ mod tests {
         assert_eq!(
             slotted_start.data_block_index(),
             slotted_target,
-            "slotted: the point must name the target block"
+            "slotted: the point must match the target block"
         );
         let slotted_entries = entries_from(Some(slotted_start), slotted_target);
         assert_eq!(
@@ -931,14 +935,7 @@ mod tests {
             "exhausted: a target one step in with every slot held must not take a slot"
         );
         let exhausted_start = index
-            .position(
-                200,
-                &block_list,
-                slotted_target,
-                image,
-                &cache,
-                &decompressor,
-            )
+            .position(200, &block_list, slotted_target, context)
             .expect("the exhausted lookup reads no block list");
         assert!(
             exhausted_start.is_none(),
@@ -974,7 +971,8 @@ mod tests {
         let bad_block_position = data_block_start - METADATA_BLOCK_SIZE as ImageOffset;
         let image = Arc::new(image);
         let cache = Arc::new(DataCache::new(BLOCK_SIZE));
-        let decompressor = Arc::new(Decompressor::new(GZIP_COMPRESSION_ID));
+        let decompressor =
+            Arc::new(Decompressor::new(GZIP_COMPRESSION_ID).expect("gzip is supported"));
         let key = BlockKey::new(bad_block_position, BLOCK_SIZE);
         let gate = Arc::new(WaitQueue::new());
         let open = Arc::new(AtomicBool::new(false));

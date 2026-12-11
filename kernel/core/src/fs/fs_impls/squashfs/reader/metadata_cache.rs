@@ -2,11 +2,9 @@
 
 //! The mount's cache of decompressed metadata blocks.
 //!
-//! Metadata blocks are a 2-byte length word plus a payload that decompresses to at most
-//! 8192 bytes, addressed by the image position they start at. The image is read-only, so a
-//! cached payload never changes, and the cache holds no image of its own: each fetch
-//! borrows the mount's. Eight entries at most; reclaim is CLOCK with a second chance, and a
-//! pinned entry is skipped rather than waited for.
+//! A metadata block is a 2-byte length word plus a payload that decompresses to at most
+//! 8192 bytes, addressed by the image position it starts at. The image is read-only, so a
+//! decoded block never changes; the cache holds at most eight of them.
 
 #![short_vis_path::add(squashfs)]
 
@@ -37,8 +35,8 @@ pub(super) struct MetadataBlock {
     decoded_bytes: Vec<u8>,
     /// The image position where the next metadata block starts.
     ///
-    /// It is this block's position plus its 2-byte header and its stored length,
-    /// because consecutive blocks are stored back to back with no padding.
+    /// The stored length is not part of the decoded block, so this position cannot be
+    /// recovered after decompression and is recorded instead.
     next_block_position: ImageOffset,
 }
 
@@ -76,8 +74,8 @@ struct CacheEntry {
 
 /// The published entries and the order a sweep visits them.
 ///
-/// Every key in `clock` that is still in `blocks` names a published entry; a key left
-/// in `clock` after its entry was dropped names no entry and is skipped.
+/// Every key in `clock` that is still in `blocks` maps to a published entry; a key left
+/// in `clock` after its entry was dropped maps to none and is skipped.
 struct CacheInner {
     /// The published entries, by image position.
     blocks: BTreeMap<ImageOffset, CacheEntry>,

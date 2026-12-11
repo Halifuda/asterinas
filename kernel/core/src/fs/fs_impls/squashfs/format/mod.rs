@@ -15,6 +15,7 @@
 //! | `dir` | Directory headers, directory entries, and directory index entries |
 //! | `fragment` | The fragment entry and the index entry that names its metadata block |
 //! | `inode` | The inode reference, the record header, and the inode record bodies |
+//! | `metadata_ref` | The position of a byte inside a metadata stream |
 //! | `superblock` | The 96-byte superblock and the geometry it states |
 //! | `table_ref` | The eight-byte reference, decoded and built from its parts |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
@@ -31,6 +32,7 @@ pub(in squashfs) mod block;
 pub(in squashfs) mod dir;
 pub(in squashfs) mod fragment;
 pub(in squashfs) mod inode;
+pub(in squashfs) mod metadata_ref;
 pub(in squashfs) mod superblock;
 pub(in squashfs) mod table_ref;
 pub(in squashfs) mod xattr;

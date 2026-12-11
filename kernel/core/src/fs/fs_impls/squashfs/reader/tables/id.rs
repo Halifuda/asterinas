@@ -16,9 +16,8 @@ use super::super::{
         block::METADATA_BLOCK_SIZE,
         superblock::{ImageOffset, NO_TABLE_START},
     },
-    decompress::Decompressor,
+    context::ReadContext,
     image::Image,
-    metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
 
@@ -110,13 +109,7 @@ impl IdTable {
     }
 
     /// Returns the id value that an inode's id index names.
-    pub(in squashfs) fn value(
-        &self,
-        index: u16,
-        image: &Image,
-        cache: &MetadataCache,
-        decompressor: &Decompressor,
-    ) -> Result<u32> {
+    pub(in squashfs) fn value(&self, index: u16, context: ReadContext<'_>) -> Result<u32> {
         debug_assert!(
             index < self.count,
             "the record's id index was bounded at read"
@@ -130,7 +123,11 @@ impl IdTable {
             .get(block_index)
             .expect("an id index below the count names a loaded block");
 
-        let block = cache.fetch(image, block_position, decompressor)?;
+        let block = context.metadata_cache().fetch(
+            context.image(),
+            block_position,
+            context.decompressor(),
+        )?;
         let value_bytes = block
             .decoded_bytes()
             .get(in_block_offset..in_block_offset + ID_VALUE_SIZE)

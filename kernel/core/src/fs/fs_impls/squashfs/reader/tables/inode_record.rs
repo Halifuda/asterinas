@@ -15,20 +15,21 @@ use super::{
         super::format::{
             inode::{
                 DeviceInode, DirInode, InodeHeader, InodeKind, IpcInode, LDeviceInode, LDirInode,
-                LIpcInode, LRegInode, NO_XATTR_INDEX, RegInode, SymlinkInode,
+                LIpcInode, LRegInode, NO_FRAGMENT_MARKER, NO_XATTR_INDEX, RegInode, SymlinkInode,
             },
+            metadata_ref::MetadataRef,
             superblock::{ImageOffset, SuperBlock},
         },
-        decompress::Decompressor,
-        image::Image,
-        metadata::{MetadataReader, MetadataRef},
-        metadata_cache::MetadataCache,
+        context::ReadContext,
+        metadata::MetadataReader,
     },
+    dir::{DirCursor, DirWalkMode},
     fragment::FragmentTable,
 };
 use crate::prelude::*;
 
-/// The file type bits a mode word must leave zero.
+/// `S_IFMT`, the mode word's file-type mask: the type word already states the type, so
+/// these bits must be zero.
 const S_IFMT: u16 = 0o170_000;
 
 /// The bytes in one sector of a file's allocated space.
@@ -38,6 +39,10 @@ pub(in squashfs) const SECTOR_SIZE: u64 = 512;
 pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
 
 /// An inode's decoded body, with the position where its variable-length part starts.
+///
+/// This is the persistent form the record keeps. [`FileBody`] and [`DirBody`] are borrowed
+/// views over its pairs of layout arms, so per-layout logic is written once rather than once
+/// per arm.
 #[derive(Clone)]
 pub(in squashfs) enum InodeBody {
     /// A regular file's fixed body and where its block list starts.
@@ -74,6 +79,9 @@ pub(in squashfs) enum InodeBody {
         target_position: MetadataRef,
     },
     /// An extended symbolic link's fixed body, which is the same as a basic link's.
+    ///
+    /// The records differ in the header's type word and in the xattr index: a basic link
+    /// states none, while an extended one states it after the target bytes.
     ExtendedSymlink {
         /// The symlink body.
         inode: SymlinkInode,
@@ -123,9 +131,8 @@ pub(in squashfs) enum FileBody<'a> {
 
 /// Counts the sectors an extended file's data occupies.
 ///
-/// The computation subtracts `sparse` from `file_size` and adds `SECTOR_SIZE - 1` before
-/// the shift, with `wrapping_sub` and `wrapping_add`, so a sparse count above the file size
-/// wraps instead of rounding up.
+/// The arithmetic wraps, so a malformed sparse count above the file size cannot panic; the
+/// result is only a wrong figure.
 fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
     (file_size.wrapping_sub(sparse).wrapping_add(SECTOR_SIZE - 1) >> SECTOR_SHIFT) as usize
 }
@@ -143,14 +150,7 @@ impl FileBody<'_> {
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
         match self {
             Self::Basic { inode, .. } => inode.data_block_count(block_size),
-            Self::Extended { inode, .. } => {
-                let file_size = inode.file_size() as usize;
-                if inode.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
-                    file_size.div_ceil(block_size)
-                } else {
-                    file_size / block_size
-                }
-            }
+            Self::Extended { inode, .. } => inode.data_block_count(block_size),
         }
     }
 
@@ -158,17 +158,7 @@ impl FileBody<'_> {
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
         match self {
             Self::Basic { inode, .. } => inode.last_block_expected_len(block_size),
-            Self::Extended { inode, .. } => {
-                if inode.fragment_index() != RegInode::NO_FRAGMENT_MARKER {
-                    block_size
-                } else {
-                    let file_size = inode.file_size() as usize;
-                    match file_size % block_size {
-                        0 if file_size != 0 => block_size,
-                        remainder => remainder,
-                    }
-                }
-            }
+            Self::Extended { inode, .. } => inode.last_block_expected_len(block_size),
         }
     }
 
@@ -182,16 +172,15 @@ impl FileBody<'_> {
 
     /// Returns the position of the first block list entry.
     pub(in squashfs) fn block_list_position(&self) -> MetadataRef {
-        match self {
-            Self::Basic {
-                block_list_position,
-                ..
-            } => *block_list_position,
-            Self::Extended {
-                block_list_position,
-                ..
-            } => *block_list_position,
+        let (Self::Basic {
+            block_list_position,
+            ..
         }
+        | Self::Extended {
+            block_list_position,
+            ..
+        }) = self;
+        *block_list_position
     }
 
     /// Returns the fragment index, or the no-fragment marker.
@@ -200,6 +189,42 @@ impl FileBody<'_> {
             Self::Basic { inode, .. } => inode.fragment_index(),
             Self::Extended { inode, .. } => inode.fragment_index(),
         }
+    }
+
+    /// Checks the file's fragment index and size against the mount's fragment table.
+    ///
+    /// A file without a fragment passes unchanged; a file whose size is a block-size
+    /// multiple cannot also carry a fragment, a fragment index at or past the table's
+    /// count fails, and a fragment entry that cannot be read or decoded fails here too.
+    pub(in squashfs) fn validate_fragment(
+        &self,
+        fragments: &FragmentTable,
+        context: ReadContext<'_>,
+    ) -> Result<()> {
+        if self.fragment_index() == NO_FRAGMENT_MARKER {
+            return Ok(());
+        }
+
+        let block_size = context.image().super_block().block_size();
+        if (self.file_size() as usize).is_multiple_of(block_size) {
+            return_errno_with_message!(
+                Errno::EINVAL,
+                "a fragmented file's size is a block-size multiple"
+            );
+        }
+
+        if self.fragment_index() >= fragments.count() {
+            return_errno_with_message!(
+                Errno::EIO,
+                "the fragment index is past the fragment table's count"
+            );
+        }
+
+        // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
+        // rather than at the first tail read.
+        fragments.lookup(self.fragment_index(), context)?;
+
+        Ok(())
     }
 
     /// Returns the tail's byte offset inside the fragment block.
@@ -253,6 +278,31 @@ impl DirBody<'_> {
             Self::Basic { inode } => inode.parent_inode(),
             Self::Extended { inode, .. } => inode.parent_inode(),
         }
+    }
+
+    /// Returns a cursor over the directory's content.
+    pub(in squashfs) fn cursor<'a>(
+        &self,
+        context: ReadContext<'a>,
+        start: usize,
+        mode: DirWalkMode,
+    ) -> Result<DirCursor<'a>> {
+        match self {
+            Self::Basic { inode } => DirCursor::new(context, inode, start, mode),
+            Self::Extended {
+                inode,
+                index_position,
+            } => DirCursor::new_indexed(context, inode, *index_position, start, mode),
+        }
+    }
+
+    /// Returns the stored directory size plus the two synthesized entries, widened to `usize`.
+    pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> usize {
+        let stored = match self {
+            Self::Basic { inode } => u64::from(inode.stored_size_plus_dot_entries()),
+            Self::Extended { inode, .. } => u64::from(inode.stored_size_plus_dot_entries()),
+        };
+        usize::try_from(stored).expect("a 32-bit directory size fits in usize")
     }
 }
 
@@ -395,56 +445,6 @@ impl InodeRecord {
         Ok(Self { header, body })
     }
 
-    /// Checks the record's fragment index and file size against the mount's fragment table.
-    ///
-    /// A directory and a regular file without a fragment pass unchanged;
-    /// a file whose size is a block-size multiple cannot also carry a fragment,
-    /// a fragment index at or past the table's count fails,
-    /// and a fragment entry that cannot be read or decoded fails here too.
-    pub(in squashfs) fn validate_fragment(
-        &self,
-        fragments: &FragmentTable,
-        image: &Image,
-        metadata_cache: &MetadataCache,
-        decompressor: &Decompressor,
-    ) -> Result<()> {
-        let file = match &self.body {
-            InodeBody::Dir { .. }
-            | InodeBody::ExtendedDir { .. }
-            | InodeBody::Symlink { .. }
-            | InodeBody::ExtendedSymlink { .. }
-            | InodeBody::Device { .. }
-            | InodeBody::ExtendedDevice { .. }
-            | InodeBody::Ipc { .. }
-            | InodeBody::ExtendedIpc { .. } => return Ok(()),
-            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => self.file(),
-        };
-        if file.fragment_index() == RegInode::NO_FRAGMENT_MARKER {
-            return Ok(());
-        }
-
-        let block_size = image.super_block().block_size();
-        if (file.file_size() as usize).is_multiple_of(block_size) {
-            return_errno_with_message!(
-                Errno::EINVAL,
-                "a fragmented file's size is a block-size multiple"
-            );
-        }
-
-        if file.fragment_index() >= fragments.count() {
-            return_errno_with_message!(
-                Errno::EIO,
-                "the fragment index is past the fragment table's count"
-            );
-        }
-
-        // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
-        // rather than at the first tail read.
-        fragments.lookup(file.fragment_index(), image, metadata_cache, decompressor)?;
-
-        Ok(())
-    }
-
     pub(in squashfs) fn header(&self) -> &InodeHeader {
         &self.header
     }
@@ -504,14 +504,9 @@ impl InodeRecord {
     }
 
     /// Reads the symbolic link's target bytes from the image.
-    pub(in squashfs) fn symlink_target(
-        &self,
-        image: &Image,
-        metadata_cache: &MetadataCache,
-        decompressor: &Decompressor,
-    ) -> Result<Vec<u8>> {
+    pub(in squashfs) fn symlink_target(&self, context: ReadContext<'_>) -> Result<Vec<u8>> {
         let (inode, target_position) = self.symlink();
-        let mut reader = MetadataReader::new(image, metadata_cache, decompressor, target_position);
+        let mut reader = MetadataReader::new(context, target_position);
         let mut target = vec![0u8; inode.symlink_size() as usize];
         reader.read_exact(&mut target)?;
 
@@ -524,12 +519,7 @@ impl InodeRecord {
     /// A basic body states no index; an extended body states one in its fixed part,
     /// except an extended symbolic link, whose index follows the target bytes and so
     /// is read after skipping the target length.
-    pub(in squashfs) fn xattr_index(
-        &self,
-        image: &Image,
-        metadata_cache: &MetadataCache,
-        decompressor: &Decompressor,
-    ) -> Result<Option<u32>> {
+    pub(in squashfs) fn xattr_index(&self, context: ReadContext<'_>) -> Result<Option<u32>> {
         let index = match &self.body {
             InodeBody::File { .. }
             | InodeBody::Dir { .. }
@@ -544,8 +534,7 @@ impl InodeRecord {
                 inode,
                 target_position,
             } => {
-                let mut reader =
-                    MetadataReader::new(image, metadata_cache, decompressor, *target_position);
+                let mut reader = MetadataReader::new(context, *target_position);
                 let mut target = vec![0u8; inode.symlink_size() as usize];
                 reader.read_exact(&mut target)?;
                 let mut index_bytes = [0u8; size_of::<u32>()];

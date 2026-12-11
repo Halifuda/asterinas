@@ -18,10 +18,9 @@ use super::super::{
         fragment::{FragmentEntry, FragmentIndexEntry},
         superblock::ImageOffset,
     },
-    data::data_cache::{BlockHold, DataCache},
-    decompress::Decompressor,
+    context::ReadContext,
+    data::data_cache::BlockHold,
     image::Image,
-    metadata_cache::MetadataCache,
 };
 use crate::prelude::*;
 
@@ -118,9 +117,7 @@ impl FragmentTable {
     pub(in squashfs) fn lookup(
         &self,
         fragment_index: u32,
-        image: &Image,
-        cache: &MetadataCache,
-        decompressor: &Decompressor,
+        context: ReadContext<'_>,
     ) -> Result<FragmentBlockDescriptor> {
         debug_assert!(
             fragment_index < self.count,
@@ -136,7 +133,11 @@ impl FragmentTable {
             .get(block_index)
             .expect("every fragment index below the count names a loaded block");
 
-        let block = cache.fetch(image, block_position, decompressor)?;
+        let block = context.metadata_cache().fetch(
+            context.image(),
+            block_position,
+            context.decompressor(),
+        )?;
         let entry_bytes = block
             .decoded_bytes()
             .get(in_block_offset..in_block_offset + size_of::<FragmentEntry>())
@@ -178,15 +179,10 @@ impl FragmentBlockDescriptor {
     /// The cache key's expected length is the mount's block size, so a block that
     /// decodes to less still fills; the caller checks the slice it reads against
     /// the decoded length.
-    pub(in squashfs) fn load<'c>(
-        &self,
-        cache: &'c DataCache,
-        image: &Image,
-        decompressor: &Decompressor,
-    ) -> Result<BlockHold<'c>> {
-        cache.fetch_fragment(
-            image,
-            decompressor,
+    pub(in squashfs) fn load<'c>(&self, context: ReadContext<'c>) -> Result<BlockHold<'c>> {
+        context.data_cache().fetch_fragment(
+            context.image(),
+            context.decompressor(),
             self.block_position,
             self.stored_len,
             self.is_uncompressed,

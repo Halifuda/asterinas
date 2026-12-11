@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The inode the VFS sees, and the page cache behind a regular file.
-//!
-//! A regular file's page cache is backed by the inode itself; because the cache holds its
-//! inode weakly, a page fault that outlives the inode fails to upgrade instead of keeping
-//! a dead inode alive.
-//! The `*_impl` methods here are what [`super::impl_for_vfs`] forwards to: each answer is
-//! a fact about this inode rather than about the image or the mount.
 
 #![short_vis_path::add(squashfs)]
 
@@ -20,7 +14,7 @@ use super::{
     format::{dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
     reader::{
-        BlockListCursor, BlockListStart, DataBlockKind, DirBody, DirCursor, DirWalkMode, InodeBody,
+        BlockListCursor, BlockListStart, DataBlockKind, DirBody, DirWalkMode, InodeBody,
         InodeRecord, SECTOR_SHIFT, XattrGroupReader, XattrVisibility,
     },
 };
@@ -44,11 +38,21 @@ pub(in squashfs) struct SquashfsInode {
     /// The decoded record this inode stands for.
     record: InodeRecord,
     /// The page cache of a regular file with content; every other kind has none.
-    page_cache: Option<RwMutex<PageCache>>,
-    /// The mount, held weakly so no inode keeps it alive.
+    ///
+    /// The mount is read-only and only reads through the cache, so the cache is
+    /// held inline without an outer lock.
+    page_cache: Option<PageCache>,
     fs: Weak<Squashfs>,
     /// The VFS extension state attached to this inode.
     extension: Extension,
+}
+
+/// The result of visiting the synthesized `.` and `..` entries.
+struct DotEntries {
+    /// The external offset the listing has reached.
+    next: usize,
+    /// Whether both synthesized entries have been visited.
+    complete: bool,
 }
 
 impl SquashfsInode {
@@ -57,22 +61,16 @@ impl SquashfsInode {
     pub(in squashfs) fn new(
         record: InodeRecord,
         fs: Weak<Squashfs>,
-        self_weak: &Weak<SquashfsInode>,
+        inode_weak: &Weak<SquashfsInode>,
     ) -> Result<Self> {
         let page_cache = match record.body() {
             InodeBody::File { reg_inode, .. } if reg_inode.file_size() > 0 => {
                 let size = reg_inode.file_size() as usize;
-                Some(RwMutex::new(PageCache::new_with_backend(
-                    size,
-                    self_weak.clone() as _,
-                )?))
+                Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
             }
             InodeBody::ExtendedFile { lreg_inode, .. } if lreg_inode.file_size() > 0 => {
                 let size = lreg_inode.file_size() as usize;
-                Some(RwMutex::new(PageCache::new_with_backend(
-                    size,
-                    self_weak.clone() as _,
-                )?))
+                Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
             }
             _ => None,
         };
@@ -105,9 +103,9 @@ impl SquashfsInode {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
                 self.record().file().file_size() as usize
             }
-            InodeBody::Dir { dir_inode } => usize::from(dir_inode.stored_size_plus_dot_entries()),
-            InodeBody::ExtendedDir { ldir_inode, .. } => {
-                ldir_inode.stored_size_plus_dot_entries() as usize
+            // Basic and extended are the complete pair of directory layouts.
+            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => {
+                self.record().dir().stored_size_plus_dot_entries()
             }
             InodeBody::Symlink { inode, .. } | InodeBody::ExtendedSymlink { inode, .. } => {
                 inode.symlink_size() as usize
@@ -125,6 +123,7 @@ impl SquashfsInode {
 
     pub(in squashfs) fn metadata_impl(&self) -> Result<Metadata> {
         let fs = self.mount();
+        let context = fs.read_context();
         let size = self.size_impl();
         let (nr_hard_links, mut nr_sectors_allocated, self_dev_id) = match self.record().body() {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
@@ -151,16 +150,9 @@ impl SquashfsInode {
         };
 
         if let Some(xattr_table) = fs.xattrs()
-            && let Some(xattr_index) =
-                self.record()
-                    .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
+            && let Some(xattr_index) = self.record().xattr_index(context)?
         {
-            let group = xattr_table.lookup(
-                xattr_index,
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )?;
+            let group = xattr_table.lookup(xattr_index, context)?;
             // The stored length is 32-bit unsigned, so a stated zero wraps to 2^23 sectors.
             let xattr_sectors =
                 ((group.stored_xattr_len().wrapping_sub(1) >> SECTOR_SHIFT) + 1) as usize;
@@ -170,7 +162,7 @@ impl SquashfsInode {
         Ok(Metadata {
             ino: self.ino_impl(),
             size,
-            optimal_block_size: fs.image().super_block().block_size(),
+            optimal_block_size: context.image().super_block().block_size(),
             nr_sectors_allocated,
             last_access_at: self.atime_impl(),
             last_modify_at: self.mtime_impl(),
@@ -217,13 +209,9 @@ impl SquashfsInode {
 
     pub(in squashfs) fn owner_impl(&self) -> Result<Uid> {
         let fs = self.mount();
+        let context = fs.read_context();
         fs.ids()
-            .value(
-                self.record().header().uid_index(),
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )
+            .value(self.record().header().uid_index(), context)
             .map(Uid::new)
     }
 
@@ -233,13 +221,9 @@ impl SquashfsInode {
 
     pub(in squashfs) fn group_impl(&self) -> Result<Gid> {
         let fs = self.mount();
+        let context = fs.read_context();
         fs.ids()
-            .value(
-                self.record().header().gid_index(),
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-            )
+            .value(self.record().header().gid_index(), context)
             .map(Gid::new)
     }
 
@@ -277,7 +261,7 @@ impl SquashfsInode {
     pub(in squashfs) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
         self.page_cache
             .as_ref()
-            .map(|page_cache| Arc::clone(page_cache.read().as_vmo()))
+            .map(|page_cache| Arc::clone(page_cache.as_vmo()))
     }
 
     pub(in squashfs) fn lookup_impl(&self, name: &str) -> Result<Arc<dyn Inode>> {
@@ -292,28 +276,8 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
-        let mut cursor = match self.dir_record() {
-            DirBody::Basic { inode } => DirCursor::new(
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-                inode,
-                3,
-                DirWalkMode::Lookup,
-            )?,
-            DirBody::Extended {
-                inode,
-                index_position,
-            } => DirCursor::new_indexed(
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-                inode,
-                index_position,
-                3,
-                DirWalkMode::Lookup,
-            )?,
-        };
+        let context = fs.read_context();
+        let mut cursor = self.dir_record().cursor(context, 3, DirWalkMode::Lookup)?;
 
         while let Some(entry) = cursor.next_entry()? {
             if entry.name() != name {
@@ -326,17 +290,7 @@ impl SquashfsInode {
             let record = fs.read_checked_record(entry.inode_ref())?;
             // A bad xattr index makes the inode unusable here, as it does in stat and
             // the xattr paths, so a lookup by name fails with the same error.
-            if let Some(xattr_table) = fs.xattrs()
-                && let Some(xattr_index) =
-                    record.xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
-            {
-                let _ = xattr_table.lookup(
-                    xattr_index,
-                    fs.image(),
-                    fs.metadata_cache(),
-                    fs.decompressor(),
-                )?;
-            }
+            validate_xattr_index(&fs, &record)?;
             let inode_number = record.inode_number();
             let fs_weak = Arc::downgrade(&fs);
             let inode = Arc::new_cyclic(|self_weak| {
@@ -350,6 +304,50 @@ impl SquashfsInode {
         return_errno_with_message!(Errno::ENOENT, "the name is not in the directory");
     }
 
+    /// Visits the synthesized `.` and `..` entries up to `offset` and reports where the
+    /// listing continues.
+    fn visit_dot_entries(
+        &self,
+        offset: usize,
+        dir: &DirBody<'_>,
+        visitor: &mut dyn DirentVisitor,
+    ) -> DotEntries {
+        // The synthesized `.` and `..` occupy external offsets 1 and 3.
+        if offset >= 3 {
+            // Both entries are behind the offset already, and the listing must resume
+            // exactly there rather than rewind to 3.
+            return DotEntries {
+                next: offset,
+                complete: true,
+            };
+        }
+
+        if offset == 0
+            && visitor
+                .visit(".", self.ino_impl(), InodeType::Dir, 1)
+                .is_err()
+        {
+            return DotEntries {
+                next: offset,
+                complete: false,
+            };
+        }
+        if visitor
+            .visit("..", u64::from(dir.parent_inode()), InodeType::Dir, 3)
+            .is_err()
+        {
+            return DotEntries {
+                next: if offset == 0 { 1 } else { offset },
+                complete: false,
+            };
+        }
+
+        DotEntries {
+            next: 3,
+            complete: true,
+        }
+    }
+
     pub(in squashfs) fn readdir_impl(
         &self,
         offset: usize,
@@ -360,51 +358,16 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
+        let context = fs.read_context();
         let dir = self.dir_record();
-        let mut current = offset;
 
-        // The synthesized `.` and `..` occupy external offsets 1 and 3.
-        if offset == 0 {
-            if visitor
-                .visit(".", self.ino_impl(), InodeType::Dir, 1)
-                .is_err()
-            {
-                return Ok(0);
-            }
-            current = 1;
+        let dots = self.visit_dot_entries(offset, &dir, visitor);
+        if !dots.complete {
+            return Ok(dots.next - offset);
         }
-        if offset < 3 {
-            if visitor
-                .visit("..", u64::from(dir.parent_inode()), InodeType::Dir, 3)
-                .is_err()
-            {
-                return Ok(current - offset);
-            }
-            current = 3;
-        }
+        let mut current = dots.next;
 
-        let mut cursor = match dir {
-            DirBody::Basic { inode } => DirCursor::new(
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-                inode,
-                current,
-                DirWalkMode::Readdir,
-            )?,
-            DirBody::Extended {
-                inode,
-                index_position,
-            } => DirCursor::new_indexed(
-                fs.image(),
-                fs.metadata_cache(),
-                fs.decompressor(),
-                inode,
-                index_position,
-                current,
-                DirWalkMode::Readdir,
-            )?,
-        };
+        let mut cursor = dir.cursor(context, current, DirWalkMode::Readdir)?;
         while let Some(entry) = cursor.next_entry()? {
             let next = cursor.position();
             let kind = entry
@@ -452,7 +415,7 @@ impl SquashfsInode {
             .page_cache
             .as_ref()
             .expect("a regular file with content has a page cache");
-        page_cache.read().as_vmo().read(offset, writer)?;
+        page_cache.as_vmo().read(offset, writer)?;
 
         Ok(read_len)
     }
@@ -467,9 +430,7 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
-        let target =
-            self.record()
-                .symlink_target(fs.image(), fs.metadata_cache(), fs.decompressor())?;
+        let target = self.record().symlink_target(fs.read_context())?;
         let target = String::from_utf8(target)
             .map_err(|_| Error::with_message(Errno::EILSEQ, "the symlink target is not UTF-8"))?;
 
@@ -503,24 +464,16 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
+        let context = fs.read_context();
         let Some(xattr_table) = fs.xattrs() else {
             return_errno_with_message!(Errno::ENODATA, "the mount has no xattr table");
         };
-        let Some(xattr_index) =
-            self.record()
-                .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
-        else {
+        let Some(xattr_index) = self.record().xattr_index(context)? else {
             return_errno_with_message!(Errno::ENODATA, "the inode states no xattr index");
         };
 
-        let group = xattr_table.lookup(
-            xattr_index,
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
-        )?;
-        let reader =
-            XattrGroupReader::new(group, fs.image(), fs.metadata_cache(), fs.decompressor());
+        let group = xattr_table.lookup(xattr_index, context)?;
+        let reader = XattrGroupReader::new(group, context);
         reader.get(name.full_name(), value_writer)
     }
 
@@ -528,7 +481,7 @@ impl SquashfsInode {
     ///
     /// Basic regular files, devices, fifos, and sockets list nothing; the types whose
     /// VFS operations carry a list handler fail with `EOPNOTSUPP` when the mount has no
-    /// xattr table, and otherwise list the group their xattr index names.
+    /// xattr table, and otherwise list the group their xattr index points at.
     /// `User` hides `trusted.*` while `Trusted` shows all three prefixes; the other two
     /// namespaces do not reach a listing.
     pub(in squashfs) fn list_xattr_impl(
@@ -554,24 +507,16 @@ impl SquashfsInode {
         }
 
         let fs = self.mount();
+        let context = fs.read_context();
         let Some(xattr_table) = fs.xattrs() else {
             return_errno_with_message!(Errno::EOPNOTSUPP, "the image has no xattr table");
         };
-        let Some(xattr_index) =
-            self.record()
-                .xattr_index(fs.image(), fs.metadata_cache(), fs.decompressor())?
-        else {
+        let Some(xattr_index) = self.record().xattr_index(context)? else {
             return Ok(0);
         };
 
-        let group = xattr_table.lookup(
-            xattr_index,
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
-        )?;
-        XattrGroupReader::new(group, fs.image(), fs.metadata_cache(), fs.decompressor())
-            .list(visibility, list_writer)
+        let group = xattr_table.lookup(xattr_index, context)?;
+        XattrGroupReader::new(group, context).list(visibility, list_writer)
     }
 
     /// Refuses to set an extended attribute on the read-only mount.
@@ -620,13 +565,9 @@ impl SquashfsInode {
         locked_page: LockedCachePage,
     ) -> Result<()> {
         let fs = self.mount();
-        let fragment_block = fs.fragments().lookup(
-            fragment_index,
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
-        )?;
-        let hold = fragment_block.load(fs.data_cache(), fs.image(), fs.decompressor())?;
+        let context = fs.read_context();
+        let fragment_block = fs.fragments().lookup(fragment_index, context)?;
+        let hold = fragment_block.load(context)?;
         let decoded = hold.decoded_bytes();
 
         let start = fragment_in_block_offset as usize + page_offset_in_block;
@@ -645,6 +586,20 @@ impl SquashfsInode {
     }
 }
 
+/// Validates the inode's xattr index, so a bad index fails at stat or open rather than at the
+/// first getxattr.
+fn validate_xattr_index(fs: &Squashfs, record: &InodeRecord) -> Result<()> {
+    let context = fs.read_context();
+    let Some(xattr_table) = fs.xattrs() else {
+        return Ok(());
+    };
+    let Some(xattr_index) = record.xattr_index(context)? else {
+        return Ok(());
+    };
+    xattr_table.lookup(xattr_index, context)?;
+    Ok(())
+}
+
 impl PageCacheBackend for SquashfsInode {
     fn read_page_async(
         &self,
@@ -654,7 +609,8 @@ impl PageCacheBackend for SquashfsInode {
     ) -> Result<()> {
         let file = self.record().file();
         let fs = self.mount();
-        let block_size = fs.image().super_block().block_size();
+        let context = fs.read_context();
+        let block_size = context.image().super_block().block_size();
         let file_size = file.file_size() as usize;
         debug_assert!(
             idx < file_size.div_ceil(PAGE_SIZE),
@@ -686,14 +642,10 @@ impl PageCacheBackend for SquashfsInode {
             self.record().header().inode_number(),
             &block_list,
             block,
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
+            context,
         )?;
         let mut cursor = BlockListCursor::new(
-            fs.image(),
-            fs.metadata_cache(),
-            fs.decompressor(),
+            context,
             &block_list,
             file.last_block_expected_len(block_size),
             start,
@@ -727,7 +679,7 @@ impl PageCacheBackend for SquashfsInode {
             DataBlockKind::Stored => {}
         }
 
-        let hold = stored.load(fs.data_cache(), fs.image(), fs.decompressor())?;
+        let hold = stored.load(context)?;
         let source = hold
             .decoded_bytes()
             .get(page_offset_in_block..page_offset_in_block + page_len)

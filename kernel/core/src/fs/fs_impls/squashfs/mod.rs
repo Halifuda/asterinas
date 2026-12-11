@@ -3,16 +3,8 @@
 //! A read-only Squashfs 4.0 implementation.
 //!
 //! A Squashfs image packs a whole directory tree into one compressed byte range on a
-//! block device: metadata blocks hold the inode and directory tables, and file data lives
-//! in blocks whose lengths a per-file list names. Nothing is writable, so every VFS
-//! operation either reads the image or refuses.
-//!
-//! Layers depend one way only: the VFS calls down into the readers, which call the format.
-//!
-//! # Data model
-//!
-//! One mount is one `Squashfs` value over one opened image. The image and the metadata cache
-//! feed the table readers in [`reader`], and each reader returns records from [`format`].
+//! block device: metadata blocks hold the inode and directory tables, and each file's
+//! block list records the lengths of its data blocks.
 //!
 //! # Module map
 //!

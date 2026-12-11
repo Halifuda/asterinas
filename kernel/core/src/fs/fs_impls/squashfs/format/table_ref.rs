@@ -11,8 +11,6 @@
 
 #![short_vis_path::add(squashfs)]
 
-use ostd::const_assert;
-
 use crate::prelude::Pod;
 
 /// An eight-byte reference: a 48-bit table offset in the high six bytes, a 16-bit
@@ -33,8 +31,6 @@ use crate::prelude::Pod;
 pub(in squashfs) struct TableRef {
     packed: u64,
 }
-
-const_assert!(size_of::<TableRef>() == 8);
 
 impl TableRef {
     /// The bits the packed word gives the in-block offset; the rest is the table offset.

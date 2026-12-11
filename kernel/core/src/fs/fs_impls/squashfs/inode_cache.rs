@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The inode cache of one mount: the inode instances it has handed out.
-//!
-//! One image record can be reached through several directory entries, and the VFS
-//! attaches state to the inode object rather than to the record, so this cache keeps at
-//! most one live instance per inode number. Entries are weak, so it never keeps an inode,
-//! its page cache, or the mount alive, and it dies with the mount.
 
 #![short_vis_path::add(squashfs)]
 

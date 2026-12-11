@@ -13,7 +13,7 @@
 
 use ostd::const_assert;
 
-use super::{superblock::ImageOffset, table_ref::TableRef};
+use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
 use crate::prelude::Pod;
 
 /// The type word's low byte, which names the namespace prefix.
@@ -53,6 +53,18 @@ impl XattrRef {
     /// Returns the offset inside the decoded metadata block.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.0.in_block_offset()
+    }
+
+    /// Resolves the reference against the xattr table's image position.
+    pub(in squashfs) fn to_metadata_ref(
+        self,
+        xattr_table_start: ImageOffset,
+    ) -> Option<MetadataRef> {
+        MetadataRef::from_relative(
+            self.xattr_table_offset(),
+            self.in_block_offset(),
+            xattr_table_start,
+        )
     }
 }
 

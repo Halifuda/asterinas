@@ -24,16 +24,16 @@ use alloc::vec::Vec;
 use super::super::{
     super::format::{
         block::METADATA_BLOCK_SIZE,
+        metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
         xattr::{
             XATTR_TRUSTED_PREFIX, XattrEntryHeader, XattrIdEntry, XattrIdTableHeader, XattrRef,
             XattrValueHeader,
         },
     },
-    decompress::Decompressor,
+    context::ReadContext,
     image::Image,
-    metadata::{MetadataReader, MetadataRef},
-    metadata_cache::MetadataCache,
+    metadata::MetadataReader,
 };
 use crate::prelude::*;
 
@@ -181,9 +181,7 @@ impl XattrIdTable {
     pub(in squashfs) fn lookup(
         &self,
         xattr_index: u32,
-        image: &Image,
-        cache: &MetadataCache,
-        decompressor: &Decompressor,
+        context: ReadContext<'_>,
     ) -> Result<XattrGroup> {
         if xattr_index >= self.xattr_ids {
             return_errno_with_message!(
@@ -201,15 +199,17 @@ impl XattrIdTable {
         let entry_position = MetadataRef::new(block_position, in_block_offset)
             .expect("an id entry offset is below the decoded block");
 
-        let mut reader = MetadataReader::new(image, cache, decompressor, entry_position);
+        let mut reader = MetadataReader::new(context, entry_position);
         let mut entry_bytes = [0u8; size_of::<XattrIdEntry>()];
         reader.read_exact(&mut entry_bytes)?;
         let entry = XattrIdEntry::decode(&entry_bytes).expect("an id entry is sixteen bytes");
 
-        let entry_list_position =
-            MetadataRef::from_xattr_ref(entry.xattr(), self.xattr_table_start).ok_or_else(
-                || Error::with_message(Errno::EIO, "the xattr reference does not resolve"),
-            )?;
+        let entry_list_position = entry
+            .xattr()
+            .to_metadata_ref(self.xattr_table_start)
+            .ok_or_else(|| {
+                Error::with_message(Errno::EIO, "the xattr reference does not resolve")
+            })?;
         if entry_list_position.block_position() < self.xattr_table_start
             || entry_list_position.block_position() >= self.first_block
         {
@@ -331,25 +331,13 @@ pub(in squashfs) enum XattrVisibility {
 /// metadata read path for one call, so no name or value outlives the call.
 pub(in squashfs) struct XattrGroupReader<'a> {
     group: XattrGroup,
-    image: &'a Image,
-    metadata_cache: &'a MetadataCache,
-    decompressor: &'a Decompressor,
+    context: ReadContext<'a>,
 }
 
 impl<'a> XattrGroupReader<'a> {
     /// Binds one group to the mount's read path.
-    pub(in squashfs) fn new(
-        group: XattrGroup,
-        image: &'a Image,
-        metadata_cache: &'a MetadataCache,
-        decompressor: &'a Decompressor,
-    ) -> Self {
-        Self {
-            group,
-            image,
-            metadata_cache,
-            decompressor,
-        }
+    pub(in squashfs) fn new(group: XattrGroup, context: ReadContext<'a>) -> Self {
+        Self { group, context }
     }
 
     /// Lists the names visible under `visibility` and returns the bytes written.
@@ -363,12 +351,7 @@ impl<'a> XattrGroupReader<'a> {
         writer: &mut VmWriter,
     ) -> Result<usize> {
         let size_query = writer.avail() == 0;
-        let mut reader = MetadataReader::new(
-            self.image,
-            self.metadata_cache,
-            self.decompressor,
-            self.group.entry_list_position(),
-        );
+        let mut reader = MetadataReader::new(self.context, self.group.entry_list_position());
         let mut total = 0;
 
         for _ in 0..self.group.entry_count() {
@@ -420,12 +403,7 @@ impl<'a> XattrGroupReader<'a> {
         let prefix_len = full_name.find('.').map_or(full_name.len(), |dot| dot + 1);
         let (prefix, bare_name) = full_name.split_at(prefix_len);
 
-        let mut reader = MetadataReader::new(
-            self.image,
-            self.metadata_cache,
-            self.decompressor,
-            self.group.entry_list_position(),
-        );
+        let mut reader = MetadataReader::new(self.context, self.group.entry_list_position());
 
         for _ in 0..self.group.entry_count() {
             let header = next_entry_header(&mut reader)?;
@@ -450,21 +428,16 @@ impl<'a> XattrGroupReader<'a> {
                 reader.read_exact(&mut reference_bytes)?;
                 let reference =
                     XattrRef::decode(&reference_bytes).expect("the reference is eight bytes");
-                let position =
-                    MetadataRef::from_xattr_ref(reference, self.group.xattr_table_start())
-                        .ok_or_else(|| {
-                            Error::with_message(
-                                Errno::EIO,
-                                "the out-of-line reference does not resolve",
-                            )
-                        })?;
+                let position = reference
+                    .to_metadata_ref(self.group.xattr_table_start())
+                    .ok_or_else(|| {
+                        Error::with_message(
+                            Errno::EIO,
+                            "the out-of-line reference does not resolve",
+                        )
+                    })?;
 
-                let mut value_reader = MetadataReader::new(
-                    self.image,
-                    self.metadata_cache,
-                    self.decompressor,
-                    position,
-                );
+                let mut value_reader = MetadataReader::new(self.context, position);
                 let value_header = next_value_header(&mut value_reader)?;
                 (value_reader.position(), value_header.stored_value_len())
             } else {
@@ -481,12 +454,7 @@ impl<'a> XattrGroupReader<'a> {
                 return_errno_with_message!(Errno::ERANGE, "the xattr value buffer is too small");
             }
 
-            let mut value_reader = MetadataReader::new(
-                self.image,
-                self.metadata_cache,
-                self.decompressor,
-                value_position,
-            );
+            let mut value_reader = MetadataReader::new(self.context, value_position);
             copy_stored_bytes(
                 &mut value_reader,
                 &mut StoredBytesSink::Writer(writer),

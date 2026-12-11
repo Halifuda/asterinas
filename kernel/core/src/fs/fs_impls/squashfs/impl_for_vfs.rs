@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! The VFS trait surface of Squashfs.
-//!
-//! Each method forwards in one line to the file that owns the answer, so this file
-//! lists what the filesystem promises rather than how it delivers it. [`super::inode`]
-//! implements the page-cache backend instead.
 
 use core::time::Duration;
 

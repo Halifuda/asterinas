@@ -22,24 +22,22 @@ use crate::prelude::*;
 /// its reader instead of being decompressed.
 pub(in squashfs) const GZIP_COMPRESSION_ID: u16 = 1;
 
-/// The mount's decompressor: the compression id it accepts and the operation that inflates one
-/// stored block.
-pub(in squashfs) struct Decompressor {
-    compression_id: u16,
-}
+/// The mount's decompressor: constructing it proves the image's compression id can be decoded.
+pub(in squashfs) struct Decompressor;
 
 impl Decompressor {
     /// Creates the handle that inflates blocks stored with `compression_id`.
-    pub(in squashfs) fn new(compression_id: u16) -> Self {
-        Self { compression_id }
+    ///
+    /// Only gzip is supported, so the id is checked here and not kept: the handle that exists
+    /// can decode the mount.
+    pub(in squashfs) fn new(compression_id: u16) -> Result<Self> {
+        if compression_id != GZIP_COMPRESSION_ID {
+            return_errno_with_message!(Errno::EINVAL, "the compression id is not gzip");
+        }
+        Ok(Self)
     }
 
     pub(in squashfs) fn decompress(&self, stored: &[u8], out: &mut [u8]) -> Result<usize> {
-        debug_assert!(
-            self.compression_id == GZIP_COMPRESSION_ID,
-            "only a gzip block reaches the decompressor"
-        );
-
         // Each call inflates independently: a Squashfs block carries its own zlib stream.
         let mut state = InflateState::new_boxed(DataFormat::Zlib);
         let mut input = stored;
