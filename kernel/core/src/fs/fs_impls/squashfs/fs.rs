@@ -66,13 +66,15 @@ pub(in squashfs) struct Squashfs {
 impl Squashfs {
     /// Opens the image and builds the mount.
     ///
-    /// Only the gzip compression id is accepted for now; any other id fails with `EINVAL`.
-    /// The tables load before the root inode, whose record refers to entries in them.
+    /// The gzip (id 1) and LZ4 (id 5) compression ids are accepted; any other id fails with
+    /// `EINVAL`. An LZ4 image must carry its version-1 compression options block, which the
+    /// decompressor validates here. The tables load before the root inode, whose record
+    /// refers to entries in them.
     pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
         let device_id = device.id();
         let image = Image::open(device)?;
 
-        let decompressor = Decompressor::new(image.super_block().compression_id())?;
+        let decompressor = Decompressor::new(&image)?;
         let metadata_cache = MetadataCache::new();
         let data_cache = DataCache::new(image.super_block().block_size());
         let meta_index = MetaIndex::new(image.super_block().inode_table_start());

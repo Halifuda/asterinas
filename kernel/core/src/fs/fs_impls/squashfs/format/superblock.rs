@@ -26,7 +26,8 @@ pub(in squashfs) const NO_TABLE_START: ImageOffset = ImageOffset::MAX;
 /// The fields are laid out in the order and at the widths of the format's
 /// `struct squashfs_super_block`, so `size_of::<SuperBlock>()` is the record's
 /// width and the type can be read straight out of the image bytes. The `mkfs_time`
-/// and `flags` words exist only to tile that layout; this driver reads neither.
+/// word exists only to tile that layout and is not read; `flags` is read only to
+/// recognize an LZ4 image's compression options.
 ///
 /// # Invariants
 ///
@@ -188,6 +189,11 @@ impl SuperBlock {
 
     pub(in squashfs) fn compression_id(&self) -> u16 {
         self.compression
+    }
+
+    /// Returns the superblock flags word; bit 10 marks a compression-options block.
+    pub(in squashfs) fn flags(&self) -> u16 {
+        self.flags
     }
 
     pub(in squashfs) fn root_inode(&self) -> InodeRef {

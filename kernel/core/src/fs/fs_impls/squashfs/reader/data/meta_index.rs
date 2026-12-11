@@ -780,8 +780,7 @@ mod tests {
             fixture.data_block_start,
         );
         let cache = MetadataCache::new();
-        let decompressor =
-            Decompressor::new(image.super_block().compression_id()).expect("gzip is supported");
+        let decompressor = Decompressor::new(image).expect("gzip is supported");
         let index = MetaIndex::new(image.super_block().inode_table_start());
         let block_size = image.super_block().block_size();
         let data_cache = DataCache::new(block_size);
@@ -971,8 +970,7 @@ mod tests {
         let bad_block_position = data_block_start - METADATA_BLOCK_SIZE as ImageOffset;
         let image = Arc::new(image);
         let cache = Arc::new(DataCache::new(BLOCK_SIZE));
-        let decompressor =
-            Arc::new(Decompressor::new(GZIP_COMPRESSION_ID).expect("gzip is supported"));
+        let decompressor = Arc::new(Decompressor::new(image.as_ref()).expect("gzip is supported"));
         let key = BlockKey::new(bad_block_position, BLOCK_SIZE);
         let gate = Arc::new(WaitQueue::new());
         let open = Arc::new(AtomicBool::new(false));
