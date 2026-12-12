@@ -15,8 +15,6 @@
 //! | `metadata_cache` | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
 //! | `tables` | The five tables, each with the reader that walks it |
 
-#![short_vis_path::add(squashfs)]
-
 mod context;
 mod data;
 mod decompress;
@@ -25,7 +23,7 @@ mod metadata;
 mod metadata_cache;
 mod tables;
 
-pub(in squashfs) use self::{
+pub(super) use self::{
     context::ReadContext,
     data::{
         block_list::{BlockListCursor, DataBlockKind},
@@ -37,7 +35,7 @@ pub(in squashfs) use self::{
     metadata::MetadataReader,
     metadata_cache::MetadataCache,
     tables::{
-        dir::DirWalkMode,
+        dir::{DOT_ENTRY_OFFSET, DirWalkMode, OWN_ENTRIES_OFFSET},
         fragment::FragmentTable,
         id::IdTable,
         inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},

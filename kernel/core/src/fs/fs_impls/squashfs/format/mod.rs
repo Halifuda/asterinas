@@ -20,19 +20,17 @@
 //! | `table_ref` | The eight-byte reference, decoded and built from its parts |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
 
-#![short_vis_path::add(squashfs)]
-
 // The image's records are little endian, and a `Pod` record's bytes are its fields, so
 // the host's byte order has to be the image's. A record that is not `Pod` still spells
 // out `from_le_bytes` at each field, so its byte order does not depend on the host.
 #[cfg(not(target_endian = "little"))]
 compile_error!("Squashfs stores its records little endian; this target would misread them");
 
-pub(in squashfs) mod block;
-pub(in squashfs) mod dir;
-pub(in squashfs) mod fragment;
-pub(in squashfs) mod inode;
-pub(in squashfs) mod metadata_ref;
-pub(in squashfs) mod superblock;
-pub(in squashfs) mod table_ref;
-pub(in squashfs) mod xattr;
+pub(super) mod block;
+pub(super) mod dir;
+pub(super) mod fragment;
+pub(super) mod inode;
+pub(super) mod metadata_ref;
+pub(super) mod superblock;
+pub(super) mod table_ref;
+pub(super) mod xattr;

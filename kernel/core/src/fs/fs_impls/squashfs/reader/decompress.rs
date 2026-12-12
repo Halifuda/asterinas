@@ -26,10 +26,10 @@ use super::{
 use crate::prelude::*;
 
 /// Names the compression id of the gzip codec.
-pub(in squashfs) const GZIP_COMPRESSION_ID: u16 = 1;
+pub(super) const GZIP_COMPRESSION_ID: u16 = 1;
 
 /// Names the compression id of the LZ4 codec.
-pub(in squashfs) const LZ4_COMPRESSION_ID: u16 = 5;
+const LZ4_COMPRESSION_ID: u16 = 5;
 
 /// Marks a superblock that carries a compression-options block.
 const SQUASHFS_COMP_OPT: u16 = 1 << 10;

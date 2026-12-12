@@ -23,6 +23,13 @@ use super::super::{
 };
 use crate::prelude::*;
 
+/// The external offset of the synthesized `.` entry, which the walk reports when it visits it.
+pub(in squashfs) const DOT_ENTRY_OFFSET: usize = 1;
+
+/// The external offset just past the two synthesized entries, where the image's own entries
+/// begin.
+pub(in squashfs) const OWN_ENTRIES_OFFSET: usize = 3;
+
 /// A directory entry: its inode reference, inode number, kind, and name.
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
@@ -114,13 +121,13 @@ impl<'a> DirCursor<'a> {
 
         // The caller's offset counts the three bytes of `.` and `..`, which the index
         // does not cover.
-        if start > 3 {
+        if start > OWN_ENTRIES_OFFSET {
             let directory_table_start = context.image().super_block().directory_table_start();
-            let target = start - 3;
+            let target = start - OWN_ENTRIES_OFFSET;
             let mut reader = MetadataReader::new(context, index_position);
             let mut selected: Option<(usize, u32)> = None;
             for _ in 0..usize::from(inode.index_count()) {
-                let mut header_bytes = vec![0u8; size_of::<DirIndexEntryHeader>()];
+                let mut header_bytes = [0u8; size_of::<DirIndexEntryHeader>()];
                 if reader.read_exact(&mut header_bytes).is_err() {
                     break;
                 }
@@ -199,7 +206,8 @@ impl<'a> DirCursor<'a> {
                 "the directory offset is past its metadata block",
             )
         })?;
-        let content_len = (stored_size_plus_dot_entries as usize).saturating_sub(3);
+        let content_len =
+            (stored_size_plus_dot_entries as usize).saturating_sub(OWN_ENTRIES_OFFSET);
 
         Ok(Self {
             reader: MetadataReader::new(context, position),
@@ -225,7 +233,7 @@ impl<'a> DirCursor<'a> {
     /// Returns the walk's position as the caller numbers it: `.` and `..` occupy the first
     /// three bytes, so the stored content starts at position 3.
     pub(in squashfs) fn position(&self) -> usize {
-        self.consumed + 3
+        self.consumed + OWN_ENTRIES_OFFSET
     }
 
     /// Returns the next entry, or `None` at the content's end or at a damaged stream that the
@@ -246,7 +254,7 @@ impl<'a> DirCursor<'a> {
                         ));
                     }
 
-                    let mut header_bytes = vec![0u8; size_of::<DirHeader>()];
+                    let mut header_bytes = [0u8; size_of::<DirHeader>()];
                     if let Err(error) = self.reader.read_exact(&mut header_bytes) {
                         return self.on_damage(error);
                     }
@@ -275,7 +283,7 @@ impl<'a> DirCursor<'a> {
                 ));
             }
 
-            let mut entry_bytes = vec![0u8; size_of::<DirEntryHeader>()];
+            let mut entry_bytes = [0u8; size_of::<DirEntryHeader>()];
             if let Err(error) = self.reader.read_exact(&mut entry_bytes) {
                 return self.on_damage(error);
             }

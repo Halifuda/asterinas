@@ -6,10 +6,6 @@
 //! handle, the metadata and data caches, the block-list index, the id, fragment, and xattr
 //! id tables, and the inode cache.
 
-#![short_vis_path::add(squashfs)]
-
-use alloc::sync::Arc;
-
 use aster_block::BlockDevice;
 use device_id::DeviceId;
 
@@ -36,7 +32,7 @@ use crate::{
 };
 
 /// One mounted Squashfs instance: the image and the state every inode shares.
-pub(in squashfs) struct Squashfs {
+pub(super) struct Squashfs {
     /// The id of the device the image was opened on.
     device_id: DeviceId,
     /// The opened image; its superblock's `stored_bytes` limits every read.
@@ -70,7 +66,7 @@ impl Squashfs {
     /// `EINVAL`. An LZ4 image must carry its version-1 compression options block, which the
     /// decompressor validates here. The tables load before the root inode, whose record
     /// refers to entries in them.
-    pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
+    pub(super) fn open(device: Arc<dyn BlockDevice>) -> Result<Arc<Self>> {
         let device_id = device.id();
         let image = Image::open(device)?;
 
@@ -108,12 +104,12 @@ impl Squashfs {
     }
 
     /// Reads an inode record from this mount and checks the tables its fields refer to.
-    pub(in squashfs) fn read_checked_record(&self, reference: InodeRef) -> Result<InodeRecord> {
+    pub(super) fn read_checked_record(&self, reference: InodeRef) -> Result<InodeRecord> {
         Self::read_checked_record_from(self.read_context(), self.fragments(), self.ids(), reference)
     }
 
     /// Returns the mount's read path, borrowed from the mount.
-    pub(in squashfs) fn read_context(&self) -> ReadContext<'_> {
+    pub(super) fn read_context(&self) -> ReadContext<'_> {
         ReadContext::new(
             &self.image,
             &self.metadata_cache,
@@ -161,52 +157,52 @@ impl Squashfs {
     }
 
     /// Returns the id of the device the image was opened on.
-    pub(in squashfs) fn device_id(&self) -> DeviceId {
+    pub(super) fn device_id(&self) -> DeviceId {
         self.device_id
     }
 
     /// Returns the mount's block-list index.
-    pub(in squashfs) fn meta_index(&self) -> &MetaIndex {
+    pub(super) fn meta_index(&self) -> &MetaIndex {
         &self.meta_index
     }
 
     /// Returns the mount's id table.
-    pub(in squashfs) fn ids(&self) -> &IdTable {
+    pub(super) fn ids(&self) -> &IdTable {
         &self.ids
     }
 
     /// Returns the mount's fragment table.
-    pub(in squashfs) fn fragments(&self) -> &FragmentTable {
+    pub(super) fn fragments(&self) -> &FragmentTable {
         &self.fragments
     }
 
     /// Returns the mount's xattr id table, or `None` when the image states none.
-    pub(in squashfs) fn xattrs(&self) -> Option<&XattrIdTable> {
+    pub(super) fn xattrs(&self) -> Option<&XattrIdTable> {
         self.xattrs.as_ref()
     }
 
     /// Returns the mount's inode cache.
-    pub(in squashfs) fn inode_cache(&self) -> &InodeCache {
+    pub(super) fn inode_cache(&self) -> &InodeCache {
         &self.inode_cache
     }
 
     /// Returns the mount's filesystem event statistics.
-    pub(in squashfs) fn fs_event_stats_impl(&self) -> &FsEventSubscriberStats {
+    pub(super) fn fs_event_stats_impl(&self) -> &FsEventSubscriberStats {
         &self.fs_event_stats
     }
 
     /// Returns the name the mount was registered under.
-    pub(in squashfs) fn name_impl(&self) -> &'static str {
+    pub(super) fn name_impl(&self) -> &'static str {
         SQUASHFS_NAME
     }
 
     /// Succeeds without writing anything, as the image cannot change.
-    pub(in squashfs) fn sync_impl(&self) -> Result<()> {
+    pub(super) fn sync_impl(&self) -> Result<()> {
         Ok(())
     }
 
     /// Returns the root inode, creating and caching it on first use.
-    pub(in squashfs) fn root_inode_impl(&self) -> Arc<dyn Inode> {
+    pub(super) fn root_inode_impl(&self) -> Arc<dyn Inode> {
         let inode_number = self.root.inode_number();
         if let Some(inode) = self.inode_cache.lookup(inode_number) {
             return inode;
@@ -216,14 +212,14 @@ impl Squashfs {
         let fs = self.self_weak.clone();
         let inode = Arc::new_cyclic(|self_weak| {
             SquashfsInode::new(record, fs, self_weak)
-                .expect("the root inode's page cache could not be allocated")
+                .expect("the root inode's page cache is allocated when the inode is created")
         });
         self.inode_cache.insert(inode_number, inode)
     }
 
     /// Reports the superblock fields the VFS reads; `blocks` counts the image's stored bytes
     /// in mount blocks.
-    pub(in squashfs) fn super_block_impl(&self) -> VfsSuperBlock {
+    pub(super) fn super_block_impl(&self) -> VfsSuperBlock {
         let super_block = self.image.super_block();
         let block_size = super_block.block_size();
         let mut sb = VfsSuperBlock::new(
@@ -238,7 +234,7 @@ impl Squashfs {
     }
 
     /// Reports the mount as read-only.
-    pub(in squashfs) fn flags_impl(&self) -> FsFlags {
+    pub(super) fn flags_impl(&self) -> FsFlags {
         FsFlags::RDONLY
     }
 }

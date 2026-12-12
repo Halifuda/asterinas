@@ -23,7 +23,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     super::format::{
-        block::METADATA_BLOCK_SIZE,
+        block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
         metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
         xattr::{
@@ -82,7 +82,7 @@ impl XattrIdTable {
             return Ok(None);
         }
 
-        let mut header_bytes = vec![0u8; size_of::<XattrIdTableHeader>()];
+        let mut header_bytes = [0u8; size_of::<XattrIdTableHeader>()];
         image.read_exact_at(table_start, &mut header_bytes)?;
         let header = XattrIdTableHeader::decode(&header_bytes).ok_or_else(|| {
             Error::with_message(
@@ -138,7 +138,8 @@ impl XattrIdTable {
                 );
             }
             if let Some(previous) = previous
-                && (position <= previous || position - previous > metadata_block_size + 2)
+                && (position <= previous
+                    || position - previous > metadata_block_size + MetadataBlockHeader::SIZE as u64)
             {
                 return_errno_with_message!(
                     Errno::EINVAL,
@@ -152,7 +153,7 @@ impl XattrIdTable {
             .expect("a table with id entries has at least one index position");
         // The last id block ends within one stored block of the table, by the same bound.
         if let Some(&last) = index.last()
-            && table_start - last > metadata_block_size + 2
+            && table_start - last > metadata_block_size + MetadataBlockHeader::SIZE as u64
         {
             return_errno_with_message!(
                 Errno::EINVAL,

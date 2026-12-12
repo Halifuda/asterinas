@@ -33,7 +33,7 @@ pub(super) struct BlockKey {
 }
 
 impl BlockKey {
-    pub(in squashfs) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
+    pub(super) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
         debug_assert!(expected_len > 0, "every block states a length of its own");
         Self {
             block_position,
@@ -41,11 +41,11 @@ impl BlockKey {
         }
     }
 
-    pub(in squashfs) fn block_position(&self) -> ImageOffset {
+    fn block_position(&self) -> ImageOffset {
         self.block_position
     }
 
-    pub(in squashfs) fn expected_len(&self) -> usize {
+    fn expected_len(&self) -> usize {
         self.expected_len
     }
 }
@@ -371,9 +371,10 @@ impl DataCache {
     fn release(&self, key: BlockKey) {
         let mut inner = self.inner.lock();
         // A pinned entry is never reclaimed, so the key is still ready here.
-        if let Some(CacheEntry::Ready { pins, .. }) = inner.entries.get_mut(&key) {
-            debug_assert!(*pins > 0, "a hold goes back at most once");
-            *pins -= 1;
-        }
+        let Some(CacheEntry::Ready { pins, .. }) = inner.entries.get_mut(&key) else {
+            unreachable!("a pinned entry stays ready until released");
+        };
+        debug_assert!(*pins > 0, "a hold goes back at most once");
+        *pins -= 1;
     }
 }

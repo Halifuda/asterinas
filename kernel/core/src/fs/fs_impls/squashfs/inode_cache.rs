@@ -2,34 +2,27 @@
 
 //! The inode cache of one mount: the inode instances it has handed out.
 
-#![short_vis_path::add(squashfs)]
-
-use alloc::{
-    collections::BTreeMap,
-    sync::{Arc, Weak},
-};
-
 use crate::{fs::vfs::inode::Inode, prelude::*};
 
-pub(in squashfs) struct InodeCache {
+pub(super) struct InodeCache {
     entries: Mutex<BTreeMap<u64, Weak<dyn Inode>>>,
 }
 
 impl InodeCache {
-    pub(in squashfs) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             entries: Mutex::new(BTreeMap::new()),
         }
     }
 
-    pub(in squashfs) fn lookup(&self, inode_number: u64) -> Option<Arc<dyn Inode>> {
+    pub(super) fn lookup(&self, inode_number: u64) -> Option<Arc<dyn Inode>> {
         self.entries
             .lock()
             .get(&inode_number)
             .and_then(|inode| inode.upgrade())
     }
 
-    pub(in squashfs) fn insert(&self, inode_number: u64, inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
+    pub(super) fn insert(&self, inode_number: u64, inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
         let mut entries = self.entries.lock();
         if let Some(winner) = entries.get(&inode_number).and_then(|inode| inode.upgrade()) {
             return winner;

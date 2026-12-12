@@ -42,19 +42,19 @@ pub(in squashfs) enum DataBlockKind {
 }
 
 impl DataBlockDescriptor {
-    pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
+    pub(super) fn data_block_start(&self) -> ImageOffset {
         self.data_block_start
     }
 
-    pub(in squashfs) fn stored_len(&self) -> usize {
+    pub(super) fn stored_len(&self) -> usize {
         self.stored_len
     }
 
-    pub(in squashfs) fn expected_len(&self) -> usize {
+    pub(super) fn expected_len(&self) -> usize {
         self.expected_len
     }
 
-    pub(in squashfs) fn is_uncompressed(&self) -> bool {
+    pub(super) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
     }
 
@@ -131,7 +131,7 @@ impl<'a> BlockListCursor<'a> {
             return Ok(None);
         }
 
-        let mut bytes = vec![0u8; BlockListEntry::SIZE];
+        let mut bytes = [0u8; BlockListEntry::SIZE];
         self.reader.read_exact(&mut bytes)?;
         let entry = BlockListEntry::decode(&bytes)
             .ok_or_else(|| Error::with_message(Errno::EIO, "the block list entry is invalid"))?;

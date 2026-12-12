@@ -112,7 +112,7 @@ impl MetadataCache {
             }
         }
 
-        let mut header_bytes = vec![0u8; MetadataBlockHeader::SIZE];
+        let mut header_bytes = [0u8; MetadataBlockHeader::SIZE];
         image.read_exact_at(block_position, &mut header_bytes)?;
         let header = MetadataBlockHeader::decode(&header_bytes).ok_or_else(|| {
             Error::with_message(Errno::EIO, "the metadata block header is invalid")
@@ -142,6 +142,12 @@ impl MetadataCache {
         });
         {
             let mut inner = self.inner.lock();
+            // A concurrent fetch of the same key may have published while this one decoded;
+            // reusing that entry keeps one clock entry per key instead of two.
+            if let Some(entry) = inner.blocks.get_mut(&block_position) {
+                entry.referenced = true;
+                return Ok(Arc::clone(&entry.block));
+            }
             inner.blocks.insert(
                 block_position,
                 CacheEntry {

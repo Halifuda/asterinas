@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     super::format::{
-        block::METADATA_BLOCK_SIZE,
+        block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
         superblock::{ImageOffset, NO_TABLE_START},
     },
     context::ReadContext,
@@ -87,7 +87,9 @@ impl IdTable {
             // Consecutive id blocks lie at most one stored metadata block apart: a 2-byte
             // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
             if let Some(previous) = previous
-                && (position <= previous || position - previous > METADATA_BLOCK_SIZE as u64 + 2)
+                && (position <= previous
+                    || position - previous
+                        > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64)
             {
                 return_errno_with_message!(
                     Errno::EINVAL,
@@ -97,7 +99,8 @@ impl IdTable {
             previous = Some(position);
         }
         if let Some(&last) = index.last()
-            && super_block.id_table_start() - last > METADATA_BLOCK_SIZE as u64 + 2
+            && super_block.id_table_start() - last
+                > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64
         {
             return_errno_with_message!(
                 Errno::EINVAL,
