@@ -18,9 +18,9 @@ use super::super::{
         fragment::{FragmentEntry, FragmentIndexEntry},
         superblock::ImageOffset,
     },
+    Image,
     context::ReadContext,
     data::data_cache::BlockHold,
-    image::Image,
 };
 use crate::prelude::*;
 

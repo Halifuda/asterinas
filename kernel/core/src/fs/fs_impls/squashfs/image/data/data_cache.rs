@@ -18,9 +18,7 @@ use alloc::{
 
 use ostd::sync::WaitQueue;
 
-use super::super::{
-    super::format::superblock::ImageOffset, decompress::Decompressor, image::Image,
-};
+use super::super::{super::format::superblock::ImageOffset, Image, decompress::Decompressor};
 use crate::prelude::*;
 
 /// Eight entries, the same budget and the same CLOCK scan the metadata cache spends.

@@ -564,9 +564,9 @@ mod tests {
         super::{
             super::{
                 super::format::{block::MetadataBlockHeader, superblock::SuperBlock},
+                Image,
                 context::ReadContext,
                 decompress::{Decompressor, GZIP_COMPRESSION_ID},
-                image::Image,
                 metadata_cache::MetadataCache,
             },
             block_list::{BlockListCursor, DataBlockDescriptor},

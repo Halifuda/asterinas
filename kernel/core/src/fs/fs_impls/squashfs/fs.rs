@@ -16,12 +16,12 @@ use super::{
         superblock::SuperBlock,
     },
     fs_type::SQUASHFS_NAME,
-    inode::SquashfsInode,
-    inode_cache::InodeCache,
-    reader::{
+    image::{
         DataCache, Decompressor, FragmentTable, IdTable, Image, InodeRecord, MetaIndex,
         MetadataCache, MetadataReader, ReadContext, XattrIdTable,
     },
+    inode::SquashfsInode,
+    inode_cache::InodeCache,
 };
 use crate::{
     fs::vfs::{

@@ -19,8 +19,8 @@ use super::{
         block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
         superblock::ImageOffset,
     },
+    Image,
     decompress::Decompressor,
-    image::Image,
 };
 use crate::prelude::*;
 

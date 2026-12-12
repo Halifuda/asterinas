@@ -13,17 +13,17 @@
 //! | [`format`] | The on-disk records, decoded from bytes without I/O or allocation |
 //! | [`fs`] | The filesystem state one instance owns and the validation a mount performs |
 //! | [`fs_type`] | The `squashfs` registration entry |
+//! | [`image`] | Reading the image, its metadata stream, and the records built on them |
 //! | [`impl_for_vfs`] | The `FileSystem`, `Inode`, and `FileOps` implementations |
 //! | [`inode`] | One inode's state and the page cache behind a regular file |
 //! | [`inode_cache`] | The per-mount inode cache that keeps one inode object per image record |
-//! | [`reader`] | Reading the image, its metadata stream, and the records built on them |
 
 mod format;
 mod fs;
 mod fs_type;
+mod image;
 mod impl_for_vfs;
 mod inode;
 mod inode_cache;
-mod reader;
 
 pub(in crate::fs::fs_impls) use self::fs_type::init;

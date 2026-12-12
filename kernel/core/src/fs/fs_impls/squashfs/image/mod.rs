@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! An opened image and the one bound every read of it obeys.
+//! Reading an image: its bytes, its metadata stream, and the records built on them.
 //!
-//! A Squashfs image is a byte range of a block device, and its superblock names that
-//! range's length. Every later read is bounded by that number rather than by the device's
-//! size, because a device may hold more than one image.
+//! Everything that reads the image lives here; the layer holds no VFS state.
 //!
 //! This module is also where a mount starts.
+//!
+//! # Module map
+//!
+//! | Submodule | Responsibility |
+//! |---|---|
+//! | [`context`] | The mount's read path, borrowed for one call |
+//! | [`data`] | The block lists, their decompressed blocks, and the index that shortens a walk |
+//! | [`decompress`] | The mount's handle on decompression |
+//! | [`metadata`] | The reads that cross metadata block boundaries |
+//! | [`metadata_cache`] | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
+//! | [`tables`] | The five tables, each with the reader that walks it |
 
 #![short_vis_path::add(squashfs)]
 
@@ -15,10 +24,40 @@ use alloc::sync::Arc;
 use aster_block::{BlockDevice, SECTOR_SIZE};
 use ostd::mm::VmIo;
 
-use super::super::format::superblock::{ImageOffset, SuperBlock};
+use super::format::superblock::{ImageOffset, SuperBlock};
 use crate::prelude::*;
 
+mod context;
+mod data;
+mod decompress;
+mod metadata;
+mod metadata_cache;
+mod tables;
+
+pub(super) use self::{
+    context::ReadContext,
+    data::{
+        block_list::{BlockListCursor, DataBlockKind},
+        data_cache::DataCache,
+        meta_index::{BlockListStart, MetaIndex},
+    },
+    decompress::Decompressor,
+    metadata::MetadataReader,
+    metadata_cache::MetadataCache,
+    tables::{
+        dir::{DOT_ENTRY_OFFSET, DirWalkMode, OWN_ENTRIES_OFFSET},
+        fragment::FragmentTable,
+        id::IdTable,
+        inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},
+        xattr::{XattrGroupReader, XattrIdTable, XattrVisibility},
+    },
+};
+
 /// An opened image: the device, plus the superblock whose stored length bounds every read.
+///
+/// A Squashfs image is a byte range of a block device, and its superblock names that
+/// range's length. Every later read is bounded by that number rather than by the device's
+/// size, because a device may hold more than one image.
 pub(in squashfs) struct Image {
     device: Arc<dyn BlockDevice>,
     super_block: SuperBlock,

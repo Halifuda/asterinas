@@ -16,8 +16,8 @@ use super::super::{
         block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
         superblock::{ImageOffset, NO_TABLE_START},
     },
+    Image,
     context::ReadContext,
-    image::Image,
 };
 use crate::prelude::*;
 

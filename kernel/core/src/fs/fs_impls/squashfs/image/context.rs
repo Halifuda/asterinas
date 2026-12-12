@@ -9,8 +9,7 @@
 #![short_vis_path::add(squashfs)]
 
 use super::{
-    data::data_cache::DataCache, decompress::Decompressor, image::Image,
-    metadata_cache::MetadataCache,
+    Image, data::data_cache::DataCache, decompress::Decompressor, metadata_cache::MetadataCache,
 };
 
 /// The four borrowed parts every read of the image goes through.

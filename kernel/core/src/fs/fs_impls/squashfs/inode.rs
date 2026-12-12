@@ -11,7 +11,7 @@ use ostd::mm::{VmIo, VmIoFill};
 use super::{
     format::{dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
-    reader::{
+    image::{
         BlockListCursor, BlockListStart, DOT_ENTRY_OFFSET, DataBlockKind, DirBody, DirWalkMode,
         InodeBody, InodeRecord, OWN_ENTRIES_OFFSET, SECTOR_SHIFT, XattrGroupReader,
         XattrVisibility,
