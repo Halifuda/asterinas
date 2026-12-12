@@ -193,10 +193,12 @@ impl DataCache {
         )
     }
 
-    /// Fill or hit one key under the decoded-length rule its caller states.
+    /// Fills one key, or returns the block already cached under it, following the
+    /// decoded-length rule its caller states.
     ///
-    /// The hit branch checks the rule too, so a short entry published for a fragment
-    /// block can never satisfy an exact-length request.
+    /// Returns a hold that pins the decoded bytes until it is dropped. The hit branch checks
+    /// the rule too, so a short entry published for a fragment block can never satisfy an
+    /// exact-length request.
     fn fetch_decoded(
         &self,
         image: &Image,

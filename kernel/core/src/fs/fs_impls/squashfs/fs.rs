@@ -143,8 +143,8 @@ impl Squashfs {
         Ok(record)
     }
 
-    /// Resolves the inode's owner and group indexes; an index past the table fails at stat or
-    /// open rather than on first owner lookup.
+    /// Reads the ids the record names, so a corrupt id block fails `EIO` here rather than at the
+    /// first owner lookup; an out-of-range index is already `EINVAL` from `InodeRecord::read`.
     fn resolve_owner_ids(
         ids: &IdTable,
         record: &InodeRecord,

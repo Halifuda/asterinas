@@ -158,32 +158,26 @@ impl InodeHeader {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the type word that selects the body.
     pub(in squashfs) fn inode_type(&self) -> u16 {
         self.inode_type
     }
 
-    /// Returns the permission bits.
     pub(in squashfs) fn mode(&self) -> u16 {
         self.mode
     }
 
-    /// Returns the index of the owning user in the id table.
     pub(in squashfs) fn uid_index(&self) -> u16 {
         self.uid_index
     }
 
-    /// Returns the index of the owning group in the id table.
     pub(in squashfs) fn gid_index(&self) -> u16 {
         self.gid_index
     }
 
-    /// Returns the modification time, in seconds since the epoch.
     pub(in squashfs) fn mtime(&self) -> u32 {
         self.mtime
     }
 
-    /// Returns the inode number.
     pub(in squashfs) fn inode_number(&self) -> u32 {
         self.inode_number
     }
@@ -217,23 +211,18 @@ impl RegInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the absolute image position of the first data block.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         u64::from(self.data_block_start)
     }
 
-    /// Returns the fragment index, or `NO_FRAGMENT_MARKER` when no fragment holds the
-    /// tail.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
         self.fragment_index
     }
 
-    /// Returns the tail's byte offset inside the fragment block.
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
         self.fragment_in_block_offset
     }
 
-    /// Returns the file's length in bytes.
     pub(in squashfs) fn file_size(&self) -> u32 {
         self.file_size
     }
@@ -292,32 +281,26 @@ impl LRegInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the first data block's absolute image position.
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         self.data_block_start
     }
 
-    /// Returns the file's length in bytes.
     pub(in squashfs) fn file_size(&self) -> u64 {
         self.file_size
     }
 
-    /// Returns the number of sparse bytes the file states.
     pub(in squashfs) fn sparse(&self) -> u64 {
         self.sparse
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the fragment index.
     pub(in squashfs) fn fragment_index(&self) -> u32 {
         self.fragment_index
     }
 
-    /// Returns the tail's byte offset inside the fragment block.
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
         self.fragment_in_block_offset
     }
@@ -340,7 +323,6 @@ impl LRegInode {
         )
     }
 
-    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -403,27 +385,22 @@ impl DirInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the table-relative offset of the directory's metadata block.
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
         self.directory_table_offset
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the directory data's byte count plus the three synthesized bytes.
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u16 {
         self.stored_size_plus_dot_entries
     }
 
-    /// Returns the directory data's offset inside the first metadata block.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.in_block_offset
     }
 
-    /// Returns the parent directory's inode number.
     pub(in squashfs) fn parent_inode(&self) -> u32 {
         self.parent_inode
     }
@@ -464,37 +441,30 @@ impl LDirInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the directory data's byte count plus the three synthesized bytes.
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u32 {
         self.stored_size_plus_dot_entries
     }
 
-    /// Returns the directory metadata block's table-relative offset.
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
         self.directory_table_offset
     }
 
-    /// Returns the parent directory's inode number.
     pub(in squashfs) fn parent_inode(&self) -> u32 {
         self.parent_inode
     }
 
-    /// Returns the number of index entries that follow the body.
     pub(in squashfs) fn index_count(&self) -> u16 {
         self.index_count
     }
 
-    /// Returns the directory data's offset inside the first metadata block.
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
         self.in_block_offset
     }
 
-    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -526,12 +496,10 @@ impl SymlinkInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the target's length in bytes.
     pub(in squashfs) fn symlink_size(&self) -> u32 {
         self.symlink_size
     }
@@ -560,12 +528,10 @@ impl DeviceInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the encoded device number.
     pub(in squashfs) fn rdev(&self) -> u32 {
         self.rdev
     }
@@ -596,17 +562,14 @@ impl LDeviceInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the encoded device number.
     pub(in squashfs) fn rdev(&self) -> u32 {
         self.rdev
     }
 
-    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }
@@ -634,7 +597,6 @@ impl IpcInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -663,12 +625,10 @@ impl LIpcInode {
         Some(Self::from_bytes(bytes))
     }
 
-    /// Returns the hard link count the image states.
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
 
-    /// Returns the xattr id.
     pub(in squashfs) fn xattr_index(&self) -> u32 {
         self.xattr_index
     }

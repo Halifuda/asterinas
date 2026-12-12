@@ -694,10 +694,8 @@ mod tests {
         let data_block_start = second_metadata_start + block_bytes;
         let stored_bytes = data_block_start;
 
-        // The superblock places the inode table at the block list's first metadata block,
-        // and the directory table right after the list's two metadata blocks.
-        // The field offsets are the format's own, written out here so that this fixture
-        // and the record's layout are two independent statements of the same contract.
+        // The superblock puts the inode table at the list's first metadata block and the
+        // directory table past its two; the offsets below are the format's own numbers.
         let mut superblock = [0u8; size_of::<SuperBlock>()];
         write_u32(&mut superblock, 0x00, SuperBlock::MAGIC);
         write_u32(&mut superblock, 0x04, 1);

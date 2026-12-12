@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Where the mount's decompression lives.
+//! The mount's decompression handle.
 //!
 //! A Squashfs image stores every block independently, so a reader needs one operation: a
 //! mount-wide handle that turns a stored block into the bytes it was written from. This
@@ -25,26 +25,26 @@ use super::{
 };
 use crate::prelude::*;
 
-/// Names the compression id of the gzip codec.
+/// The compression id of the gzip codec.
 pub(super) const GZIP_COMPRESSION_ID: u16 = 1;
 
-/// Names the compression id of the LZ4 codec.
+/// The compression id of the LZ4 codec.
 const LZ4_COMPRESSION_ID: u16 = 5;
 
-/// Marks a superblock that carries a compression-options block.
+/// The superblock flag that marks a compression-options block.
 const SQUASHFS_COMP_OPT: u16 = 1 << 10;
 
-/// Names the only compression-options version the LZ4 codec accepts.
+/// The only compression-options version the LZ4 codec accepts.
 const LZ4_LEGACY: u32 = 1;
 
-/// Keeps an options block from claiming fewer bytes than a version word and a flags word.
+/// The fewest bytes a valid options block states: a version word and a flags word.
 const LZ4_OPTIONS_MIN_LEN: usize = 8;
 
-/// Names the mount's decompressor; a variant proves the image's codec can be decoded.
+/// The mount's decompressor, whose variant proves the image's codec is decodable.
 pub(in squashfs) enum Decompressor {
-    /// Decode blocks that are zlib streams.
+    /// The decompressor for gzip-compressed blocks.
     Gzip,
-    /// Decode blocks that are bare LZ4 blocks.
+    /// The decompressor for bare-LZ4-compressed blocks.
     Lz4,
 }
 

@@ -6,7 +6,8 @@
 //! bit says whether the payload is stored compressed, and whose low bits are the
 //! stored length. Metadata blocks use a 16-bit word and a fixed decoded size; a
 //! file's block list and a fragment entry use a 32-bit word and a per-block size.
-//! Both decode through [`SizeWord`]; the payload belongs to the layer that fetches it.
+//! The 32-bit word decodes through [`SizeWord`]; the metadata header decodes its own 16-bit
+//! word. Either way the payload belongs to the layer that fetches it.
 
 #![short_vis_path::add(squashfs)]
 

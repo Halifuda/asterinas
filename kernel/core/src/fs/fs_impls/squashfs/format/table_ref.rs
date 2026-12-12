@@ -23,9 +23,8 @@ use crate::prelude::Pod;
 ///
 /// # Invariants
 ///
-/// A value returned by [`TableRef::decode`] or built by [`TableRef::from_parts`] holds
-/// a table offset that fits the 48 bits the image gives it. A value built by
-/// `Pod::from_bytes` does not.
+/// The table offset is the packed word's high 48 bits, so [`TableRef::decode`] cannot
+/// exceed the bound; [`TableRef::from_parts`] checks its argument before packing it.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct TableRef {

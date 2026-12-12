@@ -47,35 +47,24 @@ pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
 pub(in squashfs) enum InodeBody {
     /// A regular file's fixed body and where its block list starts.
     File {
-        /// The REG body.
         reg_inode: RegInode,
-        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
     /// An extended regular file's body and where its block list starts.
     ExtendedFile {
-        /// The LREG body.
         lreg_inode: LRegInode,
-        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
     /// A directory's fixed body.
-    Dir {
-        /// The DIR body.
-        dir_inode: DirInode,
-    },
+    Dir { dir_inode: DirInode },
     /// An extended directory's body and where its index array starts.
     ExtendedDir {
-        /// The LDIR body.
         ldir_inode: LDirInode,
-        /// The position of the first index entry.
         index_position: MetadataRef,
     },
     /// A symbolic link's fixed body and where its target bytes begin.
     Symlink {
-        /// The symlink body.
         inode: SymlinkInode,
-        /// The position of the first target byte.
         target_position: MetadataRef,
     },
     /// An extended symbolic link's fixed body, which is the same as a basic link's.
@@ -83,31 +72,17 @@ pub(in squashfs) enum InodeBody {
     /// The records differ in the header's type word and in the xattr index: a basic link
     /// states none, while an extended one states it after the target bytes.
     ExtendedSymlink {
-        /// The symlink body.
         inode: SymlinkInode,
-        /// The position of the first target byte.
         target_position: MetadataRef,
     },
     /// A block or character device's body.
-    Device {
-        /// The device body.
-        inode: DeviceInode,
-    },
+    Device { inode: DeviceInode },
     /// An extended block or character device's body.
-    ExtendedDevice {
-        /// The extended device body.
-        inode: LDeviceInode,
-    },
+    ExtendedDevice { inode: LDeviceInode },
     /// A FIFO or socket's body.
-    Ipc {
-        /// The IPC body.
-        inode: IpcInode,
-    },
+    Ipc { inode: IpcInode },
     /// An extended FIFO or socket's body.
-    ExtendedIpc {
-        /// The extended IPC body.
-        inode: LIpcInode,
-    },
+    ExtendedIpc { inode: LIpcInode },
 }
 
 /// A regular file's body, in whichever of the two layouts the record uses.
@@ -115,16 +90,12 @@ pub(in squashfs) enum InodeBody {
 pub(in squashfs) enum FileBody<'a> {
     /// A basic regular file's body and block list position.
     Basic {
-        /// The REG body.
         inode: &'a RegInode,
-        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
     /// An extended regular file's body and block list position.
     Extended {
-        /// The LREG body.
         inode: &'a LRegInode,
-        /// The position of the first block list entry.
         block_list_position: MetadataRef,
     },
 }
@@ -258,15 +229,10 @@ impl FileBody<'_> {
 #[derive(Clone, Copy)]
 pub(in squashfs) enum DirBody<'a> {
     /// A basic directory's body.
-    Basic {
-        /// The DIR body.
-        inode: &'a DirInode,
-    },
-    /// An extended directory's body and index position.
+    Basic { inode: &'a DirInode },
+    /// An extended directory's body and where its index array starts.
     Extended {
-        /// The LDIR body.
         inode: &'a LDirInode,
-        /// The position of the first index entry.
         index_position: MetadataRef,
     },
 }

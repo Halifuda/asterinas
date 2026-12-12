@@ -209,9 +209,8 @@ mod tests {
 
     use super::*;
 
-    // A field moved for tidiness still fits the 96 bytes, so the offsets are stated here
-    // as the format's own numbers: the fixture below writes them, and these prove the
-    // record reads them back at the same places.
+    // The offsets below are the format's own numbers, stated apart from the struct's
+    // layout: the fixture writes them, and these prove the record reads them back there.
     const_assert!(offset_of!(SuperBlock, magic) == 0x00);
     const_assert!(offset_of!(SuperBlock, inodes) == 0x04);
     const_assert!(offset_of!(SuperBlock, mkfs_time) == 0x08);
@@ -232,7 +231,7 @@ mod tests {
     const_assert!(offset_of!(SuperBlock, fragment_table_start) == 0x50);
     const_assert!(offset_of!(SuperBlock, lookup_table_start) == 0x58);
 
-    /// Sentinel per field, at the offsets `squashfs_fs.h` gives the record.
+    /// Builds a superblock image with a chosen value per field at the offsets asserted above.
     ///
     /// The values are distinct within each width, so swapping two fields of the
     /// same width changes what a getter returns even though `size_of` does not

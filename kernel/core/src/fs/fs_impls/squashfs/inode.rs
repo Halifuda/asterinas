@@ -102,7 +102,6 @@ impl SquashfsInode {
             InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
                 self.record().file().file_size() as usize
             }
-            // Basic and extended are the complete pair of directory layouts.
             InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => {
                 self.record().dir().stored_size_plus_dot_entries()
             }
@@ -562,7 +561,8 @@ impl SquashfsInode {
     /// begins at `fragment_in_block_offset` in the decoded fragment block,
     /// so the block slice the page needs starts at the sum of the two.
     /// The block comes from the mount's fragment table and is fetched through
-    /// `DataCache::fetch_fragment`, which accepts a decoded length below the block size.
+    /// `fragment_block.load`, whose hold exposes the decoded bytes even when they fall short
+    /// of the block size.
     /// If the slice runs past the decoded block, the read fails with `EIO` and the page
     /// stays out of date; on success the page receives `page_len` bytes, the rest of the
     /// page is zeroed, and only then is the page marked up to date.

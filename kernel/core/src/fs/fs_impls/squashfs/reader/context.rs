@@ -38,22 +38,18 @@ impl<'a> ReadContext<'a> {
         }
     }
 
-    /// Returns the opened image.
     pub(in squashfs) fn image(&self) -> &'a Image {
         self.image
     }
 
-    /// Returns the metadata cache.
     pub(in squashfs) fn metadata_cache(&self) -> &'a MetadataCache {
         self.metadata_cache
     }
 
-    /// Returns the decompressor.
     pub(in squashfs) fn decompressor(&self) -> &'a Decompressor {
         self.decompressor
     }
 
-    /// Returns the data cache.
     pub(in squashfs) fn data_cache(&self) -> &'a DataCache {
         self.data_cache
     }

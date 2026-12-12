@@ -5,15 +5,16 @@
 //! Everything that reads the image lives here; the layer holds no VFS state.
 //!
 //! # Module map
+//!
 //! | Submodule | Responsibility |
 //! |---|---|
-//! | `context` | The mount's read path, borrowed for one call |
-//! | `data` | The block lists and the decompressed blocks they name, with the index that shortens a walk |
-//! | `decompress` | The mount's handle on decompression |
-//! | `image` | [`Image`], the opened image and the bound every read obeys |
-//! | `metadata` | The reads that cross metadata block boundaries |
-//! | `metadata_cache` | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
-//! | `tables` | The five tables, each with the reader that walks it |
+//! | [`context`] | The mount's read path, borrowed for one call |
+//! | [`data`] | The block lists, their decompressed blocks, and the index that shortens a walk |
+//! | [`decompress`] | The mount's handle on decompression |
+//! | [`image`] | [`Image`], the opened image and the bound every read obeys |
+//! | [`metadata`] | The reads that cross metadata block boundaries |
+//! | [`metadata_cache`] | The bounded cache of decompressed metadata blocks, reclaimed by CLOCK |
+//! | [`tables`] | The five tables, each with the reader that walks it |
 
 mod context;
 mod data;

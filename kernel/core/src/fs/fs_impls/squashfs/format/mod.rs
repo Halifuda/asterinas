@@ -20,9 +20,8 @@
 //! | `table_ref` | The eight-byte reference, decoded and built from its parts |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
 
-// The image's records are little endian, and a `Pod` record's bytes are its fields, so
-// the host's byte order has to be the image's. A record that is not `Pod` still spells
-// out `from_le_bytes` at each field, so its byte order does not depend on the host.
+// The image is little endian, and a `Pod` record's bytes are its fields, so the host's
+// byte order must match; a non-`Pod` record spells `from_le_bytes` at each field.
 #[cfg(not(target_endian = "little"))]
 compile_error!("Squashfs stores its records little endian; this target would misread them");
 
