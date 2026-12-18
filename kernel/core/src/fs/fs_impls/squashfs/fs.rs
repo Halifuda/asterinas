@@ -56,7 +56,7 @@ pub(super) struct Squashfs {
     root: InodeRecord,
     /// The cache that keeps one inode object per image record.
     inode_cache: InodeCache,
-    /// The writeback error record shared by every inode page cache on this mount.
+    /// The page-cache error record shared by every inode on this mount.
     fs_error_record: Arc<ErrorRecord>,
     fs_event_stats: FsEventSubscriberStats,
     self_weak: Weak<Squashfs>,

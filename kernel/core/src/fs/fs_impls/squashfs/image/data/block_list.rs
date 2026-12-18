@@ -89,7 +89,11 @@ impl DataBlockDescriptor {
 
     /// Reads and decompresses a full compressed block directly, bypassing the data cache.
     pub(in squashfs) fn read_direct(&self, context: ReadContext<'_>) -> Result<Vec<u8>> {
-        debug_assert_eq!(self.kind(), DataBlockKind::Stored);
+        debug_assert_eq!(
+            self.kind(),
+            DataBlockKind::Stored,
+            "only stored blocks bypass the cache"
+        );
         debug_assert!(
             !self.is_uncompressed,
             "uncompressed blocks bypass through read_uncompressed_range"
@@ -110,7 +114,11 @@ impl DataBlockDescriptor {
         offset_in_block: usize,
         writer: &mut VmWriter<'_>,
     ) -> Result<()> {
-        debug_assert_eq!(self.kind(), DataBlockKind::Stored);
+        debug_assert_eq!(
+            self.kind(),
+            DataBlockKind::Stored,
+            "only stored blocks bypass the cache"
+        );
         debug_assert!(
             self.is_uncompressed,
             "compressed blocks cannot be read by sub-range"

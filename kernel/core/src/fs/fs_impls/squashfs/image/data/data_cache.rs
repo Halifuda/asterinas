@@ -137,7 +137,7 @@ impl Drop for FillGuard<'_> {
     }
 }
 
-/// The decoded-length rule a cache fill and a cache hit enforce.
+/// The decoded-length rule a block decode or cache hit enforces.
 #[derive(Clone, Copy, Debug)]
 enum ExpectedLength {
     /// A block decoded to exactly the key's expected length.
@@ -407,22 +407,18 @@ fn read_decoded_block(
     );
 
     if is_uncompressed {
-        if matches!(expected, ExpectedLength::Exact) {
-            validate_uncompressed_exact(
+        match expected {
+            ExpectedLength::Exact => validate_uncompressed_exact(
                 image,
                 key.block_position(),
                 stored_len,
                 key.expected_len(),
-            )?;
-            let mut decoded = vec![0u8; stored_len];
-            image.read_exact_at(key.block_position(), &mut decoded)?;
-            return Ok(decoded);
+            )?,
+            ExpectedLength::AtMost => debug_assert!(
+                stored_len <= key.expected_len(),
+                "an at-most block is no longer than its key's expected length"
+            ),
         }
-
-        debug_assert!(
-            stored_len <= key.expected_len(),
-            "an at-most block is no longer than its key's expected length"
-        );
         let mut stored = vec![0u8; stored_len];
         image.read_exact_at(key.block_position(), &mut stored)?;
         return Ok(stored);
