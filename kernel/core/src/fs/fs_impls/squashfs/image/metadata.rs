@@ -387,9 +387,22 @@ impl<'a> MetadataReader<'a> {
     }
 
     pub(super) fn read_exact(&mut self, out: &mut [u8]) -> Result<()> {
+        let mut written = 0;
+        self.advance(out.len(), |chunk| {
+            out[written..written + chunk.len()].copy_from_slice(chunk);
+            written += chunk.len();
+        })
+    }
+
+    /// Skips `len` bytes across metadata blocks without copying their payloads.
+    pub(super) fn skip(&mut self, len: usize) -> Result<()> {
+        self.advance(len, |_| {})
+    }
+
+    /// Advances the reader by `len` bytes, passing each block's slice to `on_chunk`.
+    fn advance(&mut self, mut remaining: usize, mut on_chunk: impl FnMut(&[u8])) -> Result<()> {
         // A block that runs out continues at the next stored block; there is no padding.
-        let mut remaining = out;
-        while !remaining.is_empty() {
+        while remaining > 0 {
             let block = self.context.metadata_cache().fetch(
                 self.context.image(),
                 self.position.block_position(),
@@ -401,10 +414,9 @@ impl<'a> MetadataReader<'a> {
             }
 
             let decoded = block.decoded_bytes();
-            let take = (decoded.len() - offset).min(remaining.len());
-            let (head, tail) = remaining.split_at_mut(take);
-            head.copy_from_slice(&decoded[offset..offset + take]);
-            remaining = tail;
+            let take = (decoded.len() - offset).min(remaining);
+            on_chunk(&decoded[offset..offset + take]);
+            remaining -= take;
 
             self.position = if offset + take == decoded.len() {
                 MetadataRef::new(block.next_block_position(), 0)

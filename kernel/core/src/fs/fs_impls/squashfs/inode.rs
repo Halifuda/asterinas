@@ -10,7 +10,7 @@ use ostd::mm::{VmIo, VmIoFill, io::util::HasVmReaderWriter};
 use smallvec::SmallVec;
 
 use super::{
-    format::{dir::MAX_NAME_LEN, inode::InodeKind},
+    format::{block::METADATA_BLOCK_SIZE, dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
     image::{
         BlockListCursor, BlockListStart, DOT_ENTRY_OFFSET, DataBlockKind, DirBody, DirWalkMode,
@@ -38,6 +38,9 @@ use crate::{
 /// Caps inline page buffering at the page-cache batch size so normal runs avoid heap allocation.
 const INLINE_BLOCK_PAGES: usize = 32;
 
+/// Attaches a private page cache only to indexed directories larger than eight metadata blocks.
+const DIR_PAGE_CACHE_THRESHOLD: usize = 8 * METADATA_BLOCK_SIZE;
+
 /// Describes the contiguous slice of one data block covered by a page run.
 struct BlockSpan {
     offset_in_block_bytes: usize,
@@ -57,7 +60,8 @@ enum ReadRoute {
 pub(super) struct SquashfsInode {
     /// The decoded record this inode stands for.
     record: InodeRecord,
-    /// The page cache of a regular file with content; every other kind has none.
+    /// The page cache of a regular file with content or an indexed extended directory above
+    /// [`DIR_PAGE_CACHE_THRESHOLD`].
     ///
     /// The mount is read-only and only reads through the cache, so the cache is
     /// held inline without an outer lock.
@@ -78,8 +82,8 @@ struct DotEntries {
 }
 
 impl SquashfsInode {
-    /// Creates an inode for `record`, with a page cache only when the record is a regular
-    /// file that has content.
+    /// Creates an inode for `record`, attaching a page cache for regular files with content
+    /// and indexed extended directories above [`DIR_PAGE_CACHE_THRESHOLD`].
     pub(super) fn new(
         record: InodeRecord,
         fs: Weak<Squashfs>,
@@ -94,6 +98,18 @@ impl SquashfsInode {
             InodeBody::ExtendedFile { lreg_inode, .. } if lreg_inode.file_size() > 0 => {
                 let size = lreg_inode.file_size() as usize;
                 Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
+            }
+            InodeBody::ExtendedDir { .. } => {
+                let dir = record.dir();
+                let content_len = dir.content_len();
+                if content_len > DIR_PAGE_CACHE_THRESHOLD && dir.has_index() {
+                    Some(PageCache::new_with_backend(
+                        content_len,
+                        inode_weak.clone() as _,
+                    )?)
+                } else {
+                    None
+                }
             }
             _ => None,
         };
@@ -269,6 +285,9 @@ impl SquashfsInode {
     pub(super) fn set_ctime_impl(&self, _time: Duration) {}
 
     pub(super) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
+        if self.type_impl().is_directory() {
+            return None;
+        }
         self.page_cache
             .as_ref()
             .map(|page_cache| Arc::clone(page_cache.as_vmo()))
@@ -287,7 +306,9 @@ impl SquashfsInode {
 
         let fs = self.mount();
         let context = fs.read_context();
-        let mut cursor = self.dir_record().lookup_cursor(context, name)?;
+        let mut cursor =
+            self.dir_record()
+                .lookup_cursor(context, name, self.page_cache.as_ref())?;
 
         while let Some(entry) = cursor.next_entry()? {
             if entry.name() != name {
@@ -334,7 +355,12 @@ impl SquashfsInode {
         }
         let mut current = dots.next;
 
-        let mut cursor = dir.cursor(context, current, DirWalkMode::Readdir)?;
+        let mut cursor = dir.cursor(
+            context,
+            current,
+            DirWalkMode::Readdir,
+            self.page_cache.as_ref(),
+        )?;
         while let Some(entry) = cursor.next_entry()? {
             let next = cursor.position();
             let kind = entry
@@ -760,6 +786,23 @@ impl SquashfsInode {
         Ok(())
     }
 
+    /// Fills one directory page-cache page from the decoded directory stream.
+    fn read_dir_page(&self, idx: usize, locked_page: LockedCachePage) -> Result<()> {
+        let dir = self.dir_record();
+        let content_len = dir.content_len();
+        let page_offset = idx
+            .checked_mul(PAGE_SIZE)
+            .expect("page index fits in usize");
+        debug_assert!(
+            page_offset < content_len,
+            "the page index lies within the directory content"
+        );
+        let to_read = PAGE_SIZE.min(content_len - page_offset);
+        let mut buf = vec![0u8; to_read];
+        dir.read_bytes_at(self.mount().read_context(), page_offset, &mut buf)?;
+        fill_pages_from_slice(&mut core::iter::once(locked_page), 1, &buf)
+    }
+
     /// Maps an image inode kind to the VFS inode type.
     fn vfs_inode_type(kind: InodeKind) -> InodeType {
         match kind {
@@ -801,10 +844,16 @@ impl PageCacheBackend for SquashfsInode {
         locked_page: LockedCachePage,
         _io_batch: &mut IoBatch,
     ) -> Result<()> {
+        if self.type_impl().is_directory() {
+            return self.read_dir_page(idx, locked_page);
+        }
         self.read_page_range(idx, 1, &mut core::iter::once(locked_page))
     }
 
     fn read_pages_async(&self, pages: PageRun<'_>, _io_batch: &mut IoBatch) -> Result<()> {
+        if self.type_impl().is_directory() {
+            unreachable!("directory page cache does not use readahead");
+        }
         let start_idx = pages.start_idx();
         let total_pages = pages.len();
         let mut pages = pages;

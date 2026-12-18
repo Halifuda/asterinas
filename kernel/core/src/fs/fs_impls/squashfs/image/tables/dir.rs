@@ -9,6 +9,8 @@
 
 use alloc::string::String;
 
+use ostd::mm::VmIo;
+
 use super::super::{
     super::format::{
         block::METADATA_BLOCK_SIZE,
@@ -21,7 +23,7 @@ use super::super::{
     context::ReadContext,
     metadata::MetadataReader,
 };
-use crate::prelude::*;
+use crate::{prelude::*, vm::page_cache::PageCache};
 
 /// The external offset of the synthesized `.` entry, which the walk reports when it visits it.
 pub(in squashfs) const DOT_ENTRY_OFFSET: usize = 1;
@@ -71,9 +73,165 @@ enum DirIndexSeek<'a> {
     Name(&'a [u8]),
 }
 
+/// Reads directory bytes from a metadata stream or a cached extended directory.
+enum DirReader<'a> {
+    Metadata(MetadataReader<'a>),
+    // Reads directly via `PageCache::read_bytes` assuming `Vmo::read` avoids per-call allocation.
+    Cached {
+        cache: &'a PageCache,
+        offset: usize,
+        context: ReadContext<'a>,
+        dir_start: MetadataRef,
+        inode: &'a LDirInode,
+        index_position: MetadataRef,
+    },
+}
+
+impl<'a> DirReader<'a> {
+    /// Reads `out.len()` bytes from the current position and advances the reader.
+    fn read_exact(&mut self, out: &mut [u8]) -> Result<()> {
+        match self {
+            Self::Metadata(reader) => reader.read_exact(out),
+            Self::Cached {
+                cache,
+                offset,
+                context,
+                dir_start,
+                inode,
+                index_position,
+            } => match cache.read_bytes(*offset, out) {
+                Ok(()) => {
+                    *offset += out.len();
+                    Ok(())
+                }
+                Err(ostd::Error::IoError) => {
+                    // `*offset` stays unadvanced so a cross-page field re-reads in full on fallback.
+                    let mut reader =
+                        open_reader_at(*context, *dir_start, inode, *index_position, *offset)?;
+                    let result = reader.read_exact(out);
+                    *self = Self::Metadata(reader);
+                    result
+                }
+                Err(err) => Err(err.into()),
+            },
+        }
+    }
+}
+
+/// Scans `inode`'s directory index and returns the last `(byte_offset, point)` matching `seek`.
+fn select_dir_index(
+    context: ReadContext<'_>,
+    inode: &LDirInode,
+    index_position: MetadataRef,
+    seek: DirIndexSeek<'_>,
+) -> Option<(usize, MetadataRef)> {
+    let directory_table_start = context.image().super_block().directory_table_start();
+    let mut reader = MetadataReader::new(context, index_position);
+    let mut name_buf = [0u8; MAX_NAME_LEN];
+    let mut selected: Option<(usize, u32)> = None;
+
+    for _ in 0..usize::from(inode.index_count()) {
+        let mut header_bytes = [0u8; size_of::<DirIndexEntryHeader>()];
+        if reader.read_exact(&mut header_bytes).is_err() {
+            break;
+        }
+        let header = DirIndexEntryHeader::decode(&header_bytes)
+            .expect("the index header buffer is exactly its size");
+        let name_len = header.name_len();
+        if name_len > MAX_NAME_LEN {
+            break;
+        }
+        let index = header.index() as usize;
+        match seek {
+            DirIndexSeek::Offset(target) => {
+                // Take the last index entry at or before the target; the first one past it
+                // ends the search.
+                if index > target {
+                    break;
+                }
+                if reader.read_exact(&mut name_buf[..name_len]).is_err() {
+                    break;
+                }
+            }
+            DirIndexSeek::Name(target_name) => {
+                if reader.read_exact(&mut name_buf[..name_len]).is_err() {
+                    break;
+                }
+                // Take the last index entry whose name does not exceed the target.
+                if &name_buf[..name_len] > target_name {
+                    break;
+                }
+            }
+        }
+        selected = Some((index, header.start_block()));
+    }
+
+    let (index, start_block) = selected?;
+    let point = directory_table_start
+        .checked_add(u64::from(start_block))
+        .and_then(|block_position| {
+            let in_block_offset =
+                (index + usize::from(inode.in_block_offset())) % METADATA_BLOCK_SIZE;
+            MetadataRef::new(block_position, in_block_offset)
+        })?;
+    Some((index, point))
+}
+
+/// Opens a metadata reader positioned at logical byte `target` using the index when possible.
+fn open_reader_at<'a>(
+    context: ReadContext<'a>,
+    dir_start: MetadataRef,
+    inode: &LDirInode,
+    index_position: MetadataRef,
+    target: usize,
+) -> Result<MetadataReader<'a>> {
+    let (start, skip_len) = if target > 0
+        && let Some((index, point)) =
+            select_dir_index(context, inode, index_position, DirIndexSeek::Offset(target))
+    {
+        (point, target - index)
+    } else {
+        (dir_start, target)
+    };
+    let mut reader = MetadataReader::new(context, start);
+    reader.skip(skip_len)?;
+    Ok(reader)
+}
+
+/// Resolves a directory's starting position in the directory table.
+fn resolve_dir_start(
+    context: ReadContext<'_>,
+    directory_table_offset: u32,
+    in_block_offset: u16,
+) -> Result<MetadataRef> {
+    MetadataRef::from_table_offset(
+        directory_table_offset,
+        in_block_offset,
+        context.image().super_block().directory_table_start(),
+    )
+    .ok_or_else(|| errno!(EIO, "the directory offset is past its metadata block"))
+}
+
+/// Reads `out.len()` directory bytes starting at logical byte `offset`.
+pub(super) fn read_bytes_at(
+    context: ReadContext<'_>,
+    inode: &LDirInode,
+    index_position: MetadataRef,
+    offset: usize,
+    out: &mut [u8],
+) -> Result<()> {
+    let dir_start = resolve_dir_start(
+        context,
+        inode.directory_table_offset(),
+        inode.in_block_offset(),
+    )?;
+    let mut reader = open_reader_at(context, dir_start, inode, index_position, offset)?;
+    reader.read_exact(out)
+}
+
 /// A cursor that walks one directory's content, one entry per call.
 pub(in squashfs) struct DirCursor<'a> {
-    reader: MetadataReader<'a>,
+    reader: DirReader<'a>,
     remaining: usize,
     consumed: usize,
     /// The external offset at or before which entries are already consumed.
@@ -95,14 +253,18 @@ impl<'a> DirCursor<'a> {
         start: usize,
         mode: DirWalkMode,
     ) -> Result<Self> {
-        Self::from_offset(
+        let dir_start = resolve_dir_start(
             context,
             inode.directory_table_offset(),
             inode.in_block_offset(),
+        )?;
+        Ok(Self::from_reader(
+            context,
+            DirReader::Metadata(MetadataReader::new(context, dir_start)),
             u32::from(inode.stored_size_plus_dot_entries()),
             start,
             mode,
-        )
+        ))
     }
 
     /// Returns a cursor that starts at the header the directory index selects.
@@ -111,19 +273,13 @@ impl<'a> DirCursor<'a> {
     /// index declines to serve the seek.
     pub(in squashfs) fn new_indexed(
         context: ReadContext<'a>,
-        inode: &LDirInode,
+        inode: &'a LDirInode,
         index_position: MetadataRef,
         start: usize,
         mode: DirWalkMode,
+        cache: Option<&'a PageCache>,
     ) -> Result<Self> {
-        let mut cursor = Self::from_offset(
-            context,
-            inode.directory_table_offset(),
-            inode.in_block_offset(),
-            inode.stored_size_plus_dot_entries(),
-            start,
-            mode,
-        )?;
+        let mut cursor = Self::from_extended(context, inode, index_position, start, mode, cache)?;
 
         // The caller's offset counts the three bytes of `.` and `..`, which the index
         // does not cover.
@@ -142,17 +298,18 @@ impl<'a> DirCursor<'a> {
     /// Returns a lookup cursor positioned by the directory index for `name`.
     pub(in squashfs) fn new_indexed_for_name(
         context: ReadContext<'a>,
-        inode: &LDirInode,
+        inode: &'a LDirInode,
         index_position: MetadataRef,
         name: &[u8],
+        cache: Option<&'a PageCache>,
     ) -> Result<Self> {
-        let mut cursor = Self::from_offset(
+        let mut cursor = Self::from_extended(
             context,
-            inode.directory_table_offset(),
-            inode.in_block_offset(),
-            inode.stored_size_plus_dot_entries(),
+            inode,
+            index_position,
             OWN_ENTRIES_OFFSET,
             DirWalkMode::Lookup,
+            cache,
         )?;
 
         cursor.seek_index(context, inode, index_position, DirIndexSeek::Name(name));
@@ -168,67 +325,26 @@ impl<'a> DirCursor<'a> {
         index_position: MetadataRef,
         seek: DirIndexSeek<'_>,
     ) {
-        let directory_table_start = context.image().super_block().directory_table_start();
-        let mut reader = MetadataReader::new(context, index_position);
-        let mut name_buf = [0u8; MAX_NAME_LEN];
-        let mut selected: Option<(usize, u32)> = None;
+        let Some((index, point)) = select_dir_index(context, inode, index_position, seek) else {
+            return;
+        };
 
-        for _ in 0..usize::from(inode.index_count()) {
-            let mut header_bytes = [0u8; size_of::<DirIndexEntryHeader>()];
-            if reader.read_exact(&mut header_bytes).is_err() {
-                break;
-            }
-            let header = DirIndexEntryHeader::decode(&header_bytes)
-                .expect("the index header buffer is exactly its size");
-            let name_len = header.name_len();
-            if name_len > MAX_NAME_LEN {
-                break;
-            }
-            let index = header.index() as usize;
-            match seek {
-                DirIndexSeek::Offset(target) => {
-                    // Take the last index entry at or before the target; the first one past it
-                    // ends the search.
-                    if index > target {
-                        break;
-                    }
-                    if reader.read_exact(&mut name_buf[..name_len]).is_err() {
-                        break;
-                    }
-                }
-                DirIndexSeek::Name(target_name) => {
-                    if reader.read_exact(&mut name_buf[..name_len]).is_err() {
-                        break;
-                    }
-                    // Take the last index entry whose name does not exceed the target.
-                    if &name_buf[..name_len] > target_name {
-                        break;
-                    }
-                }
-            }
-            selected = Some((index, header.start_block()));
-        }
-
-        if let Some((index, start_block)) = selected {
-            let point = directory_table_start
-                .checked_add(u64::from(start_block))
-                .and_then(|block_position| {
-                    let in_block_offset =
-                        (index + usize::from(inode.in_block_offset())) % METADATA_BLOCK_SIZE;
-                    MetadataRef::new(block_position, in_block_offset)
-                });
-            if let Some(point) = point {
-                // Re-base the walk: `remaining` still holds the full content length here,
-                // so subtract the index and replace the reader.
-                self.consumed = index;
-                self.remaining = self.remaining.saturating_sub(index);
-                self.reader = MetadataReader::new(context, point);
+        // Re-base the walk: `remaining` still holds the full content length here,
+        // so subtract the index and update the reader.
+        self.consumed = index;
+        self.remaining = self.remaining.saturating_sub(index);
+        match &mut self.reader {
+            DirReader::Metadata(reader) => {
+                *reader = MetadataReader::new(context, point);
                 if matches!(self.mode, DirWalkMode::Readdir)
                     && self.remaining > 0
                     && !MetadataReader::contains(context, point)
                 {
                     self.remaining = 0;
                 }
+            }
+            DirReader::Cached { offset, .. } => {
+                *offset = index;
             }
         }
     }
@@ -360,29 +476,57 @@ impl<'a> DirCursor<'a> {
         }
     }
 
-    /// Builds a cursor over a directory's content from the fields its inode states.
+    /// Builds a cursor over an extended directory's content, backed by `cache` when present.
+    fn from_extended(
+        context: ReadContext<'a>,
+        inode: &'a LDirInode,
+        index_position: MetadataRef,
+        start: usize,
+        mode: DirWalkMode,
+        cache: Option<&'a PageCache>,
+    ) -> Result<Self> {
+        let dir_start = resolve_dir_start(
+            context,
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+        )?;
+        let reader = match cache {
+            Some(cache) => DirReader::Cached {
+                cache,
+                offset: 0,
+                context,
+                dir_start,
+                inode,
+                index_position,
+            },
+            None => DirReader::Metadata(MetadataReader::new(context, dir_start)),
+        };
+
+        Ok(Self::from_reader(
+            context,
+            reader,
+            inode.stored_size_plus_dot_entries(),
+            start,
+            mode,
+        ))
+    }
+
+    /// Builds a cursor over a directory's content from an initialized stream reader.
     ///
     /// The content is three bytes shorter than the stated length, which counts the `.` and `..`
     /// names that the walk synthesizes.
-    fn from_offset(
+    fn from_reader(
         context: ReadContext<'a>,
-        directory_table_offset: u32,
-        in_block_offset: u16,
+        reader: DirReader<'a>,
         stored_size_plus_dot_entries: u32,
         start: usize,
         mode: DirWalkMode,
-    ) -> Result<Self> {
-        let position = MetadataRef::from_table_offset(
-            directory_table_offset,
-            in_block_offset,
-            context.image().super_block().directory_table_start(),
-        )
-        .ok_or_else(|| errno!(EIO, "the directory offset is past its metadata block"))?;
+    ) -> Self {
         let content_len =
             (stored_size_plus_dot_entries as usize).saturating_sub(OWN_ENTRIES_OFFSET);
 
-        Ok(Self {
-            reader: MetadataReader::new(context, position),
+        Self {
+            reader,
             remaining: content_len,
             consumed: 0,
             resume_at: start,
@@ -390,7 +534,7 @@ impl<'a> DirCursor<'a> {
             header: None,
             entries_left: 0,
             inodes: context.image().super_block().inodes(),
-        })
+        }
     }
 
     /// Returns the walk's answer for a damaged stream: `Ok(None)` for readdir,

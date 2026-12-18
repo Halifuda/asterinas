@@ -23,10 +23,10 @@ use super::{
         context::ReadContext,
         metadata::MetadataReader,
     },
-    dir::{DirCursor, DirWalkMode, OWN_ENTRIES_OFFSET},
+    dir::{self, DirCursor, DirWalkMode, OWN_ENTRIES_OFFSET},
     fragment::FragmentTable,
 };
-use crate::prelude::*;
+use crate::{prelude::*, vm::page_cache::PageCache};
 
 /// `S_IFMT`, the mode word's file-type mask: the type word already states the type, so
 /// these bits must be zero.
@@ -237,7 +237,7 @@ pub(in squashfs) enum DirBody<'a> {
     },
 }
 
-impl DirBody<'_> {
+impl<'a> DirBody<'a> {
     /// Returns the parent directory's inode number.
     pub(in squashfs) fn parent_inode(&self) -> u32 {
         match self {
@@ -247,35 +247,53 @@ impl DirBody<'_> {
     }
 
     /// Returns a cursor over the directory's content.
-    pub(in squashfs) fn cursor<'a>(
+    pub(in squashfs) fn cursor(
         &self,
         context: ReadContext<'a>,
         start: usize,
         mode: DirWalkMode,
+        cache: Option<&'a PageCache>,
     ) -> Result<DirCursor<'a>> {
         match self {
-            Self::Basic { inode } => DirCursor::new(context, inode, start, mode),
+            Self::Basic { inode } => {
+                debug_assert!(
+                    cache.is_none(),
+                    "basic directories never attach a page cache"
+                );
+                DirCursor::new(context, inode, start, mode)
+            }
             Self::Extended {
                 inode,
                 index_position,
-            } => DirCursor::new_indexed(context, inode, *index_position, start, mode),
+            } => DirCursor::new_indexed(context, inode, *index_position, start, mode, cache),
         }
     }
 
     /// Returns a lookup cursor positioned by the directory index for `name`.
-    pub(in squashfs) fn lookup_cursor<'a>(
+    pub(in squashfs) fn lookup_cursor(
         &self,
         context: ReadContext<'a>,
         name: &str,
+        cache: Option<&'a PageCache>,
     ) -> Result<DirCursor<'a>> {
         match self {
             Self::Basic { inode } => {
+                debug_assert!(
+                    cache.is_none(),
+                    "basic directories never attach a page cache"
+                );
                 DirCursor::new(context, inode, OWN_ENTRIES_OFFSET, DirWalkMode::Lookup)
             }
             Self::Extended {
                 inode,
                 index_position,
-            } => DirCursor::new_indexed_for_name(context, inode, *index_position, name.as_bytes()),
+            } => DirCursor::new_indexed_for_name(
+                context,
+                inode,
+                *index_position,
+                name.as_bytes(),
+                cache,
+            ),
         }
     }
 
@@ -286,6 +304,33 @@ impl DirBody<'_> {
             Self::Extended { inode, .. } => u64::from(inode.stored_size_plus_dot_entries()),
         };
         usize::try_from(stored).expect("a 32-bit directory size fits in usize")
+    }
+
+    /// Returns the directory's stored content length without `.` and `..`.
+    pub(in squashfs) fn content_len(&self) -> usize {
+        self.stored_size_plus_dot_entries()
+            .saturating_sub(OWN_ENTRIES_OFFSET)
+    }
+
+    /// Returns whether the directory is an extended directory with at least one index entry.
+    pub(in squashfs) fn has_index(&self) -> bool {
+        matches!(self, Self::Extended { inode, .. } if inode.index_count() > 0)
+    }
+
+    /// Reads `out.len()` decoded directory bytes starting at logical byte `offset`.
+    pub(in squashfs) fn read_bytes_at(
+        &self,
+        context: ReadContext<'_>,
+        offset: usize,
+        out: &mut [u8],
+    ) -> Result<()> {
+        match self {
+            Self::Basic { .. } => unreachable!("basic directories never attach a page cache"),
+            Self::Extended {
+                inode,
+                index_position,
+            } => dir::read_bytes_at(context, inode, *index_position, offset, out),
+        }
     }
 }
 
