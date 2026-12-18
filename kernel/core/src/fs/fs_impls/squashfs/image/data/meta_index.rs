@@ -442,20 +442,17 @@ impl MetaIndexClaim<'_> {
         while entries < ENTRIES_PER_SLOT && scaled < scaled_target {
             reader.read_exact(&mut buffer)?;
             for word in buffer.as_chunks::<{ BlockListEntry::SIZE }>().0 {
-                let entry = BlockListEntry::decode(word).ok_or_else(|| {
-                    Error::with_message(Errno::EIO, "the block list entry is invalid")
-                })?;
+                let entry = BlockListEntry::decode(word)
+                    .ok_or_else(|| errno!(EIO, "the block list entry is invalid"))?;
                 if entry.stored_len() > block_size {
-                    return_errno_with_message!(
-                        Errno::EIO,
+                    return Err(errno!(
+                        EIO,
                         "the block list entry states more bytes than a block holds"
-                    );
+                    ));
                 }
                 data_block_start = data_block_start
                     .checked_add(entry.stored_len() as u64)
-                    .ok_or_else(|| {
-                        Error::with_message(Errno::EIO, "the data block position overflows")
-                    })?;
+                    .ok_or_else(|| errno!(EIO, "the data block position overflows"))?;
             }
 
             scaled += 1;

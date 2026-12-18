@@ -135,7 +135,7 @@ impl<'a> BlockListCursor<'a> {
         let mut bytes = [0u8; BlockListEntry::SIZE];
         self.reader.read_exact(&mut bytes)?;
         let entry = BlockListEntry::decode(&bytes)
-            .ok_or_else(|| Error::with_message(Errno::EIO, "the block list entry is invalid"))?;
+            .ok_or_else(|| errno!(EIO, "the block list entry is invalid"))?;
 
         // The last entry carries the file's tail; every earlier one is a whole block.
         let expected_len = if self.blocks_left == 1 {
@@ -145,10 +145,10 @@ impl<'a> BlockListCursor<'a> {
         };
         let stored_len = entry.stored_len();
         if stored_len > self.block_size {
-            return_errno_with_message!(
-                Errno::EIO,
+            return Err(errno!(
+                EIO,
                 "the block list entry states more bytes than a block holds"
-            );
+            ));
         }
 
         let data_block_start = self.data_block_position;
@@ -156,9 +156,7 @@ impl<'a> BlockListCursor<'a> {
         self.data_block_position = self
             .data_block_position
             .checked_add(stored_len as u64)
-            .ok_or_else(|| {
-                Error::with_message(Errno::EIO, "the data block position overflows the image")
-            })?;
+            .ok_or_else(|| errno!(EIO, "the data block position overflows the image"))?;
         self.blocks_left -= 1;
 
         Ok(Some(DataBlockDescriptor {

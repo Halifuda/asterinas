@@ -71,17 +71,14 @@ impl FragmentTable {
             .min(super_block.xattr_id_table_start());
 
         let fragment_table_start = super_block.fragment_table_start();
-        let index_end = fragment_table_start.checked_add(index_len).ok_or_else(|| {
-            Error::with_message(
-                Errno::EINVAL,
-                "the fragment index table end overflows the image",
-            )
-        })?;
+        let index_end = fragment_table_start
+            .checked_add(index_len)
+            .ok_or_else(|| errno!(EINVAL, "the fragment index table end overflows the image"))?;
         if index_end > next_table {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the fragment index table does not fit before the next table"
-            );
+            ));
         }
 
         let index_len =
@@ -99,10 +96,10 @@ impl FragmentTable {
         if let Some(&first) = index.first()
             && first >= fragment_table_start
         {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the first fragment block starts at or after the fragment index table"
-            );
+            ));
         }
 
         Ok(Self { index, count })
@@ -143,7 +140,7 @@ impl FragmentTable {
         let mut entry_bytes = [0u8; size_of::<FragmentEntry>()];
         MetadataReader::read_at(context, reference, &mut entry_bytes)?;
         let entry = FragmentEntry::decode(&entry_bytes)
-            .ok_or_else(|| Error::with_message(Errno::EIO, "the fragment entry is invalid"))?;
+            .ok_or_else(|| errno!(EIO, "the fragment entry is invalid"))?;
 
         Ok(FragmentBlockDescriptor {
             block_position: entry.block_start(),

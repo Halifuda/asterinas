@@ -192,9 +192,9 @@ impl<'a> DirCursor<'a> {
                         return Ok(None);
                     }
                     if self.remaining < size_of::<DirHeader>() {
-                        return self.on_damage(Error::with_message(
-                            Errno::EIO,
-                            "the directory content ends inside a directory header",
+                        return self.on_damage(errno!(
+                            EIO,
+                            "the directory content ends inside a directory header"
                         ));
                     }
 
@@ -209,9 +209,9 @@ impl<'a> DirCursor<'a> {
 
                     let count = header.entry_count();
                     if count > MAX_ENTRIES_PER_HEADER {
-                        return self.on_damage(Error::with_message(
-                            Errno::EIO,
-                            "the directory header covers more entries than the format allows",
+                        return self.on_damage(errno!(
+                            EIO,
+                            "the directory header covers more entries than the format allows"
                         ));
                     }
                     self.header = Some(header);
@@ -221,10 +221,7 @@ impl<'a> DirCursor<'a> {
             };
 
             if self.remaining < size_of::<DirEntryHeader>() {
-                return self.on_damage(Error::with_message(
-                    Errno::EIO,
-                    "the directory content ends inside an entry",
-                ));
+                return self.on_damage(errno!(EIO, "the directory content ends inside an entry"));
             }
 
             let mut entry_bytes = [0u8; size_of::<DirEntryHeader>()];
@@ -238,15 +235,15 @@ impl<'a> DirCursor<'a> {
 
             let name_len = entry_header.name_len();
             if name_len > MAX_NAME_LEN {
-                return self.on_damage(Error::with_message(
-                    Errno::EIO,
-                    "the entry name is longer than the format allows",
+                return self.on_damage(errno!(
+                    EIO,
+                    "the entry name is longer than the format allows"
                 ));
             }
             if self.remaining < name_len {
-                return self.on_damage(Error::with_message(
-                    Errno::EIO,
-                    "the directory content ends inside an entry name",
+                return self.on_damage(errno!(
+                    EIO,
+                    "the directory content ends inside an entry name"
                 ));
             }
 
@@ -287,17 +284,12 @@ impl<'a> DirCursor<'a> {
             let inode_number = i64::from(header.first_entry_inode_number())
                 + i64::from(entry_header.inode_number_delta());
             if inode_number < 1 || inode_number > i64::from(self.inodes) {
-                return self.on_damage(Error::with_message(
-                    Errno::EIO,
-                    "the entry's inode number is outside the image",
-                ));
+                return self
+                    .on_damage(errno!(EIO, "the entry's inode number is outside the image"));
             }
             let inode_number = inode_number as u64;
             let Ok(name) = String::from_utf8(name_bytes) else {
-                return self.on_damage(Error::with_message(
-                    Errno::EIO,
-                    "the entry name is not valid UTF-8",
-                ));
+                return self.on_damage(errno!(EIO, "the entry name is not valid UTF-8"));
             };
 
             return Ok(Some(DirEntry {
@@ -326,12 +318,7 @@ impl<'a> DirCursor<'a> {
             in_block_offset,
             context.image().super_block().directory_table_start(),
         )
-        .ok_or_else(|| {
-            Error::with_message(
-                Errno::EIO,
-                "the directory offset is past its metadata block",
-            )
-        })?;
+        .ok_or_else(|| errno!(EIO, "the directory offset is past its metadata block"))?;
         let content_len =
             (stored_size_plus_dot_entries as usize).saturating_sub(OWN_ENTRIES_OFFSET);
 

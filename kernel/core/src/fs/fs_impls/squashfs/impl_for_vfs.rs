@@ -38,6 +38,10 @@ impl FileSystem for Squashfs {
         self.super_block_impl()
     }
 
+    fn max_name_len(&self) -> usize {
+        self.max_name_len_impl()
+    }
+
     fn flags(&self) -> FsFlags {
         self.flags_impl()
     }

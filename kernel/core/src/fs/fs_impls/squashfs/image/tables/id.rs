@@ -55,19 +55,16 @@ impl IdTable {
                 // rather than a record's fields.
                 let xattr_data_start = u64::from_le_bytes(header);
                 if xattr_data_start > super_block.stored_bytes() {
-                    return_errno_with_message!(
-                        Errno::EIO,
-                        "the xattr data area starts past the image"
-                    );
+                    return Err(errno!(EIO, "the xattr data area starts past the image"));
                 }
                 xattr_data_start
             }
         };
         if next_table.checked_sub(super_block.id_table_start()) != Some(index_len as u64) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the id index table length does not match the tables it lies between"
-            );
+            ));
         }
 
         let mut bytes = vec![0u8; index_len];
@@ -81,10 +78,10 @@ impl IdTable {
         let mut previous = None;
         for &position in &index {
             if position >= super_block.id_table_start() {
-                return_errno_with_message!(
-                    Errno::EINVAL,
+                return Err(errno!(
+                    EINVAL,
                     "an id block starts at or after the id index table"
-                );
+                ));
             }
             // Consecutive id blocks lie at most one stored metadata block apart: a 2-byte
             // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
@@ -93,10 +90,7 @@ impl IdTable {
                     || position - previous
                         > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64)
             {
-                return_errno_with_message!(
-                    Errno::EINVAL,
-                    "the id block positions are out of order"
-                );
+                return Err(errno!(EINVAL, "the id block positions are out of order"));
             }
             previous = Some(position);
         }
@@ -104,10 +98,10 @@ impl IdTable {
             && super_block.id_table_start() - last
                 > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64
         {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the last id block is too far from the id index table"
-            );
+            ));
         }
 
         Ok(Self { index, count })

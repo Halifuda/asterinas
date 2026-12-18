@@ -221,10 +221,10 @@ impl DataCache {
     ) -> Result<BlockHold<'_>> {
         debug_assert!(stored_len > 0, "a sparse block has no stored bytes");
         if stored_len > self.block_size {
-            return_errno_with_message!(
-                Errno::EIO,
+            return Err(errno!(
+                EIO,
                 "the stored block holds more bytes than the mount's block size"
-            );
+            ));
         }
 
         let wait_queue = loop {
@@ -238,10 +238,10 @@ impl DataCache {
                 if matches!(expected, ExpectedLength::Exact)
                     && block.decoded_bytes().len() != key.expected_len()
                 {
-                    return_errno_with_message!(
-                        Errno::EIO,
+                    return Err(errno!(
+                        EIO,
                         "the cached block was decoded to a length other than its expected length"
-                    );
+                    ));
                 }
                 *pins += 1;
                 *referenced = true;
@@ -295,10 +295,10 @@ impl DataCache {
         let decoded_bytes = if is_uncompressed {
             if matches!(expected, ExpectedLength::Exact) {
                 if stored.len() != key.expected_len() {
-                    return_errno_with_message!(
-                        Errno::EIO,
+                    return Err(errno!(
+                        EIO,
                         "the uncompressed block's length differs from its expected length"
-                    );
+                    ));
                 }
                 stored
             } else {
@@ -313,10 +313,10 @@ impl DataCache {
             let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
             if matches!(expected, ExpectedLength::Exact) {
                 if decoded_len != key.expected_len() {
-                    return_errno_with_message!(
-                        Errno::EIO,
+                    return Err(errno!(
+                        EIO,
                         "the decompressed block's length differs from its expected length"
-                    );
+                    ));
                 }
                 decoded
             } else {

@@ -29,6 +29,7 @@ use crate::{
         inode::Inode,
     },
     prelude::*,
+    vm::page_cache::ErrorRecord,
 };
 
 /// One mounted Squashfs instance: the image and the state every inode shares.
@@ -55,6 +56,8 @@ pub(super) struct Squashfs {
     root: InodeRecord,
     /// The cache that keeps one inode object per image record.
     inode_cache: InodeCache,
+    /// The writeback error record shared by every inode page cache on this mount.
+    fs_error_record: Arc<ErrorRecord>,
     fs_event_stats: FsEventSubscriberStats,
     self_weak: Weak<Squashfs>,
 }
@@ -78,6 +81,7 @@ impl Squashfs {
         let ids = IdTable::load(&image)?;
         let fragments = FragmentTable::load(&image)?;
         let xattrs = XattrIdTable::load(&image)?;
+        let fs_error_record = Arc::new(ErrorRecord::default());
 
         let context = ReadContext::new(&image, &metadata_cache, &decompressor, &data_cache);
         let root = Self::read_checked_record_from(
@@ -99,6 +103,7 @@ impl Squashfs {
             xattrs,
             root,
             inode_cache: InodeCache::new(),
+            fs_error_record,
             fs_event_stats: FsEventSubscriberStats::new(),
             self_weak: self_weak.clone(),
         }))
@@ -129,12 +134,7 @@ impl Squashfs {
     ) -> Result<InodeRecord> {
         let position = reference
             .to_metadata_ref(context.image().super_block().inode_table_start())
-            .ok_or_else(|| {
-                Error::with_message(
-                    Errno::EIO,
-                    "the inode reference lies past its metadata block",
-                )
-            })?;
+            .ok_or_else(|| errno!(EIO, "the inode reference lies past its metadata block"))?;
         let mut reader = MetadataReader::new(context, position);
         let record = InodeRecord::read(&mut reader, context.image().super_block())?;
         if matches!(record.kind(), InodeKind::File | InodeKind::ExtendedFile) {
@@ -187,6 +187,16 @@ impl Squashfs {
         &self.inode_cache
     }
 
+    /// Returns the mount's shared page-cache error record.
+    pub(super) fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
+    }
+
+    /// Returns the maximum component name length supported by Squashfs.
+    pub(super) fn max_name_len_impl(&self) -> usize {
+        MAX_NAME_LEN
+    }
+
     /// Returns the mount's filesystem event statistics.
     pub(super) fn fs_event_stats_impl(&self) -> &FsEventSubscriberStats {
         &self.fs_event_stats
@@ -211,8 +221,9 @@ impl Squashfs {
 
         let record = self.root.clone();
         let fs = self.self_weak.clone();
+        let fs_error_record = self.fs_error_record.clone();
         let inode = Arc::new_cyclic(|self_weak| {
-            SquashfsInode::new(record, fs, self_weak)
+            SquashfsInode::new(record, fs, self_weak, fs_error_record)
                 .expect("the root inode's page cache is allocated when the inode is created")
         });
         self.inode_cache.insert(inode_number, inode)

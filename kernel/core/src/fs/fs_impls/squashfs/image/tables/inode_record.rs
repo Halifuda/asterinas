@@ -178,17 +178,17 @@ impl FileBody<'_> {
 
         let block_size = context.image().super_block().block_size();
         if (self.file_size() as usize).is_multiple_of(block_size) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "a fragmented file's size is a block-size multiple"
-            );
+            ));
         }
 
         if self.fragment_index() >= fragments.count() {
-            return_errno_with_message!(
-                Errno::EIO,
+            return Err(errno!(
+                EIO,
                 "the fragment index is past the fragment table's count"
-            );
+            ));
         }
 
         // Resolve the entry now, so an unreadable or undecodable entry fails at stat/open
@@ -300,16 +300,16 @@ impl InodeRecord {
             InodeHeader::decode(&header_bytes).expect("the header buffer is exactly its size");
 
         let kind = InodeKind::from_inode_type(header.inode_type())
-            .ok_or_else(|| Error::with_message(Errno::EINVAL, "the inode type is unknown"))?;
+            .ok_or_else(|| errno!(EINVAL, "the inode type is unknown"))?;
         if header.inode_number() == 0 {
-            return_errno_with_message!(Errno::EINVAL, "the inode number is zero");
+            return Err(errno!(EINVAL, "the inode number is zero"));
         }
         if header.mode() & S_IFMT != 0 {
-            return_errno_with_message!(Errno::EIO, "the mode restates the inode type");
+            return Err(errno!(EIO, "the mode restates the inode type"));
         }
         if header.uid_index() >= super_block.no_ids() || header.gid_index() >= super_block.no_ids()
         {
-            return_errno_with_message!(Errno::EINVAL, "an id index is past the id table's count");
+            return Err(errno!(EINVAL, "an id index is past the id table's count"));
         }
 
         let body = match kind {
@@ -337,7 +337,7 @@ impl InodeRecord {
                     LRegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 // The image states the length unsigned; the high bit states a negative one.
                 if lreg_inode.file_size() > i64::MAX as u64 {
-                    return_errno_with_message!(Errno::EINVAL, "the file size is negative");
+                    return Err(errno!(EINVAL, "the file size is negative"));
                 }
                 InodeBody::ExtendedFile {
                     lreg_inode,
@@ -360,10 +360,7 @@ impl InodeRecord {
                 let inode =
                     SymlinkInode::decode(&body_bytes).expect("the body buffer is exactly its size");
                 if inode.symlink_size() as usize > PAGE_SIZE {
-                    return_errno_with_message!(
-                        Errno::EINVAL,
-                        "the symlink target is longer than a page"
-                    );
+                    return Err(errno!(EINVAL, "the symlink target is longer than a page"));
                 }
                 let target_position = reader.position();
                 if kind == InodeKind::ExtendedSymlink {

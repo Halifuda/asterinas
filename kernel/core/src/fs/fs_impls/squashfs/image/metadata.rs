@@ -73,9 +73,8 @@ impl MetadataBlock {
     ) -> Result<MetadataBlock> {
         let mut header_bytes = [0u8; MetadataBlockHeader::SIZE];
         image.read_exact_at(block_position, &mut header_bytes)?;
-        let header = MetadataBlockHeader::decode(&header_bytes).ok_or_else(|| {
-            Error::with_message(Errno::EIO, "the metadata block header is invalid")
-        })?;
+        let header = MetadataBlockHeader::decode(&header_bytes)
+            .ok_or_else(|| errno!(EIO, "the metadata block header is invalid"))?;
 
         // The payload follows the 2-byte header with no padding in between.
         let payload_position = block_position + MetadataBlockHeader::SIZE as u64;
@@ -398,7 +397,7 @@ impl<'a> MetadataReader<'a> {
             )?;
             let offset = self.position.in_block_offset();
             if !block.contains_offset(offset) {
-                return_errno_with_message!(Errno::EIO, "the metadata offset is past its block");
+                return Err(errno!(EIO, "the metadata offset is past its block"));
             }
 
             let decoded = block.decoded_bytes();
@@ -435,7 +434,7 @@ impl<'a> MetadataReader<'a> {
         let offset = reference.in_block_offset();
         let decoded = block.decoded_bytes();
         if offset >= decoded.len() || out.len() > decoded.len() - offset {
-            return_errno_with_message!(Errno::EIO, "the metadata span is past its block");
+            return Err(errno!(EIO, "the metadata span is past its block"));
         }
 
         out.copy_from_slice(&decoded[offset..offset + out.len()]);

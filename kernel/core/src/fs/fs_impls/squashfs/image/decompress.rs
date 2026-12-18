@@ -61,7 +61,7 @@ impl Decompressor {
                 Self::validate_lz4_options(image)?;
                 Ok(Self::Lz4)
             }
-            _ => return_errno_with_message!(Errno::EINVAL, "the compression id is not supported"),
+            _ => Err(errno!(EINVAL, "the compression id is not supported")),
         }
     }
 
@@ -84,23 +84,16 @@ impl Decompressor {
                         // A Squashfs block carries no preset dictionary,
                         // so this is a corrupt block.
                         Ok(MZStatus::NeedDict) | Err(_) => {
-                            return_errno_with_message!(
-                                Errno::EIO,
-                                "the stored block does not inflate"
-                            )
+                            return Err(errno!(EIO, "the stored block does not inflate"));
                         }
                     }
                     if result.bytes_consumed == 0 && result.bytes_written == 0 {
-                        return_errno_with_message!(
-                            Errno::EIO,
-                            "the stored block ends before its stream does"
-                        );
+                        return Err(errno!(EIO, "the stored block ends before its stream does"));
                     }
                 }
             }
-            Self::Lz4 => lz4_flex::block::decompress_into(stored, out).map_err(|_| {
-                Error::with_message(Errno::EIO, "the stored block does not decompress")
-            }),
+            Self::Lz4 => lz4_flex::block::decompress_into(stored, out)
+                .map_err(|_| errno!(EIO, "the stored block does not decompress")),
         }
     }
 
@@ -110,25 +103,21 @@ impl Decompressor {
     /// keeps the mount from succeeding on an image whose blocks it cannot decode.
     fn validate_lz4_options(image: &Image) -> Result<()> {
         if image.super_block().flags() & SQUASHFS_COMP_OPT == 0 {
-            return_errno_with_message!(Errno::EINVAL, "the LZ4 image has no compression options");
+            return Err(errno!(EINVAL, "the LZ4 image has no compression options"));
         }
 
         let options_start = size_of::<SuperBlock>() as ImageOffset;
         let mut header_bytes = [0u8; MetadataBlockHeader::SIZE];
         image.read_exact_at(options_start, &mut header_bytes)?;
-        let header = MetadataBlockHeader::decode(&header_bytes).ok_or_else(|| {
-            Error::with_message(
-                Errno::EINVAL,
-                "the LZ4 compression options header is invalid",
-            )
-        })?;
+        let header = MetadataBlockHeader::decode(&header_bytes)
+            .ok_or_else(|| errno!(EINVAL, "the LZ4 compression options header is invalid"))?;
         if !header.is_uncompressed() {
-            return_errno_with_message!(Errno::EINVAL, "the LZ4 compression options are compressed");
+            return Err(errno!(EINVAL, "the LZ4 compression options are compressed"));
         }
 
         let stored_len = header.stored_len();
         if stored_len < LZ4_OPTIONS_MIN_LEN {
-            return_errno_with_message!(Errno::EINVAL, "the LZ4 compression options are truncated");
+            return Err(errno!(EINVAL, "the LZ4 compression options are truncated"));
         }
 
         let mut payload = vec![0u8; stored_len];
@@ -145,15 +134,15 @@ impl Decompressor {
     /// version is the only field that decides whether the blocks decode.
     fn parse_lz4_options(payload: &[u8]) -> Result<()> {
         if payload.len() < LZ4_OPTIONS_MIN_LEN {
-            return_errno_with_message!(Errno::EINVAL, "the LZ4 compression options are truncated");
+            return Err(errno!(EINVAL, "the LZ4 compression options are truncated"));
         }
 
         let version = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
         if version != LZ4_LEGACY {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the LZ4 compression options version is not 1"
-            );
+            ));
         }
 
         Ok(())

@@ -86,12 +86,8 @@ impl XattrIdTable {
 
         let mut header_bytes = [0u8; size_of::<XattrIdTableHeader>()];
         image.read_exact_at(table_start, &mut header_bytes)?;
-        let header = XattrIdTableHeader::decode(&header_bytes).ok_or_else(|| {
-            Error::with_message(
-                Errno::EINVAL,
-                "the xattr id table header states no id entry",
-            )
-        })?;
+        let header = XattrIdTableHeader::decode(&header_bytes)
+            .ok_or_else(|| errno!(EINVAL, "the xattr id table header states no id entry"))?;
         let xattr_table_start = header.xattr_table_start();
         let xattr_ids = header.xattr_ids();
 
@@ -115,10 +111,10 @@ impl XattrIdTable {
         let index_len_u64 = u64::try_from(index_len)
             .expect("the index length in bytes fits the image's offset type");
         if index_start.checked_add(index_len_u64) != Some(super_block.stored_bytes()) {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the xattr id index does not reach the image's stored length"
-            );
+            ));
         }
 
         let mut bytes = vec![0u8; index_len];
@@ -134,19 +130,19 @@ impl XattrIdTable {
         let mut previous = None;
         for &position in &index {
             if position >= table_start {
-                return_errno_with_message!(
-                    Errno::EINVAL,
+                return Err(errno!(
+                    EINVAL,
                     "an xattr id block starts at or after the xattr id table"
-                );
+                ));
             }
             if let Some(previous) = previous
                 && (position <= previous
                     || position - previous > metadata_block_size + MetadataBlockHeader::SIZE as u64)
             {
-                return_errno_with_message!(
-                    Errno::EINVAL,
+                return Err(errno!(
+                    EINVAL,
                     "the xattr id block positions are out of order"
-                );
+                ));
             }
             previous = Some(position);
         }
@@ -157,16 +153,16 @@ impl XattrIdTable {
         if let Some(&last) = index.last()
             && table_start - last > metadata_block_size + MetadataBlockHeader::SIZE as u64
         {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the last xattr id block is too far from the xattr id table"
-            );
+            ));
         }
         if xattr_table_start >= first_block {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the xattr data area does not start before the first id block"
-            );
+            ));
         }
 
         Ok(Some(Self {
@@ -187,10 +183,10 @@ impl XattrIdTable {
         context: ReadContext<'_>,
     ) -> Result<XattrGroup> {
         if xattr_index >= self.xattr_ids {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the xattr index is past the id table's count"
-            );
+            ));
         }
 
         let id_index = usize::try_from(xattr_index).expect("an xattr index fits usize");
@@ -210,16 +206,14 @@ impl XattrIdTable {
         let entry_list_position = entry
             .xattr()
             .to_metadata_ref(self.xattr_table_start)
-            .ok_or_else(|| {
-                Error::with_message(Errno::EIO, "the xattr reference does not resolve")
-            })?;
+            .ok_or_else(|| errno!(EIO, "the xattr reference does not resolve"))?;
         if entry_list_position.block_position() < self.xattr_table_start
             || entry_list_position.block_position() >= self.first_block
         {
-            return_errno_with_message!(
-                Errno::EINVAL,
+            return Err(errno!(
+                EINVAL,
                 "the xattr reference does not point into the xattr data area"
-            );
+            ));
         }
 
         Ok(XattrGroup {
@@ -353,10 +347,7 @@ impl<'a> XattrGroupReader<'a> {
                     if size_query {
                         total += needed;
                     } else if needed > writer.avail() {
-                        return_errno_with_message!(
-                            Errno::ERANGE,
-                            "the xattr list buffer is too small"
-                        );
+                        return Err(errno!(ERANGE, "the xattr list buffer is too small"));
                     } else {
                         writer.write_fallible(&mut VmReader::from(prefix.as_bytes()))?;
                         writer.write_fallible(&mut VmReader::from(name.as_slice()))?;
@@ -415,12 +406,7 @@ impl<'a> XattrGroupReader<'a> {
                     XattrRef::decode(&reference_bytes).expect("the reference is eight bytes");
                 let position = reference
                     .to_metadata_ref(self.group.xattr_table_start())
-                    .ok_or_else(|| {
-                        Error::with_message(
-                            Errno::EIO,
-                            "the out-of-line reference does not resolve",
-                        )
-                    })?;
+                    .ok_or_else(|| errno!(EIO, "the out-of-line reference does not resolve"))?;
 
                 let mut value_reader = MetadataReader::new(self.context, position);
                 let value_header = Self::next_value_header(&mut value_reader)?;
@@ -430,13 +416,13 @@ impl<'a> XattrGroupReader<'a> {
             };
 
             if value_len >= XATTR_VALUE_LEN_LIMIT {
-                return_errno_with_message!(Errno::EIO, "the xattr value does not fit an int");
+                return Err(errno!(EIO, "the xattr value does not fit an int"));
             }
             if writer.avail() == 0 {
                 return Ok(value_len);
             }
             if value_len > writer.avail() {
-                return_errno_with_message!(Errno::ERANGE, "the xattr value buffer is too small");
+                return Err(errno!(ERANGE, "the xattr value buffer is too small"));
             }
 
             let mut value_reader = MetadataReader::new(self.context, value_position);
@@ -448,7 +434,7 @@ impl<'a> XattrGroupReader<'a> {
             return Ok(value_len);
         }
 
-        return_errno_with_message!(Errno::ENODATA, "the attribute is not in the group");
+        Err(errno!(ENODATA, "the attribute is not in the group"))
     }
 
     /// Reads the next attribute's entry header.

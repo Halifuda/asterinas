@@ -29,7 +29,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::{LockedCachePage, PageCache, PageCacheBackend, Vmo},
+    vm::page_cache::{ErrorRecord, LockedCachePage, PageCache, PageCacheBackend, Vmo},
 };
 
 /// One inode of a mount: its decoded record and the page cache behind a regular file.
@@ -42,6 +42,8 @@ pub(super) struct SquashfsInode {
     /// held inline without an outer lock.
     page_cache: Option<PageCache>,
     fs: Weak<Squashfs>,
+    /// The owning mount's shared page-cache error record.
+    fs_error_record: Arc<ErrorRecord>,
     /// The VFS extension state attached to this inode.
     extension: Extension,
 }
@@ -61,6 +63,7 @@ impl SquashfsInode {
         record: InodeRecord,
         fs: Weak<Squashfs>,
         inode_weak: &Weak<SquashfsInode>,
+        fs_error_record: Arc<ErrorRecord>,
     ) -> Result<Self> {
         let page_cache = match record.body() {
             InodeBody::File { reg_inode, .. } if reg_inode.file_size() > 0 => {
@@ -78,6 +81,7 @@ impl SquashfsInode {
             record,
             page_cache,
             fs,
+            fs_error_record,
             extension: Extension::new(),
         })
     }
@@ -116,7 +120,7 @@ impl SquashfsInode {
     }
 
     pub(super) fn resize_impl(&self, _new_size: usize) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     pub(super) fn metadata_impl(&self) -> Result<Metadata> {
@@ -189,7 +193,7 @@ impl SquashfsInode {
     }
 
     pub(super) fn set_mode_impl(&self, _mode: InodeMode) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     pub(super) fn owner_impl(&self) -> Result<Uid> {
@@ -201,7 +205,7 @@ impl SquashfsInode {
     }
 
     pub(super) fn set_owner_impl(&self, _uid: Uid) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     pub(super) fn group_impl(&self) -> Result<Gid> {
@@ -213,7 +217,7 @@ impl SquashfsInode {
     }
 
     pub(super) fn set_group_impl(&self, _gid: Gid) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     /// Returns the record's timestamp as the access time.
@@ -251,13 +255,13 @@ impl SquashfsInode {
 
     pub(super) fn lookup_impl(&self, name: &str) -> Result<Arc<dyn Inode>> {
         if !self.type_impl().is_directory() {
-            return_errno_with_message!(Errno::ENOTDIR, "a file has no children");
+            return Err(errno!(ENOTDIR, "a file has no children"));
         }
         if name.len() > MAX_NAME_LEN {
-            return_errno_with_message!(
-                Errno::ENAMETOOLONG,
+            return Err(errno!(
+                ENAMETOOLONG,
                 "the name is longer than the format allows"
-            );
+            ));
         }
 
         let fs = self.mount();
@@ -280,15 +284,16 @@ impl SquashfsInode {
             fs.validate_xattr_index(&record)?;
             let inode_number = record.inode_number();
             let fs_weak = Arc::downgrade(&fs);
+            let fs_error_record = fs.fs_error_record().clone();
             let inode = Arc::new_cyclic(|self_weak| {
-                SquashfsInode::new(record, fs_weak.clone(), self_weak)
+                SquashfsInode::new(record, fs_weak.clone(), self_weak, fs_error_record)
                     .expect("the page cache is installed before its pages are read")
             });
 
             return Ok(fs.inode_cache().insert(inode_number, inode));
         }
 
-        return_errno_with_message!(Errno::ENOENT, "the name is not in the directory");
+        Err(errno!(ENOENT, "the name is not in the directory"))
     }
 
     pub(super) fn readdir_impl(
@@ -297,7 +302,7 @@ impl SquashfsInode {
         visitor: &mut dyn DirentVisitor,
     ) -> Result<usize> {
         if !self.type_impl().is_directory() {
-            return_errno_with_message!(Errno::ENOTDIR, "a file has no children");
+            return Err(errno!(ENOTDIR, "a file has no children"));
         }
 
         let fs = self.mount();
@@ -389,7 +394,7 @@ impl SquashfsInode {
         _status_flags: StatusFlags,
     ) -> Result<usize> {
         if self.type_impl().is_directory() {
-            return_errno_with_message!(Errno::EISDIR, "a directory has no file content");
+            return Err(errno!(EISDIR, "a directory has no file content"));
         }
         if writer.avail() == 0 {
             return Ok(0);
@@ -411,7 +416,7 @@ impl SquashfsInode {
             .page_cache
             .as_ref()
             .expect("a regular file with content has a page cache");
-        page_cache.as_vmo().read(offset, writer)?;
+        page_cache.as_vmo().read(offset, writer, None)?;
 
         Ok(read_len)
     }
@@ -422,13 +427,13 @@ impl SquashfsInode {
             self.record().kind(),
             InodeKind::Symlink | InodeKind::ExtendedSymlink
         ) {
-            return_errno_with_message!(Errno::EINVAL, "the inode is not a symbolic link");
+            return Err(errno!(EINVAL, "the inode is not a symbolic link"));
         }
 
         let fs = self.mount();
         let target = self.record().symlink_target(fs.read_context())?;
         let target = String::from_utf8(target)
-            .map_err(|_| Error::with_message(Errno::EILSEQ, "the symlink target is not UTF-8"))?;
+            .map_err(|_| errno!(EILSEQ, "the symlink target is not UTF-8"))?;
 
         Ok(SymbolicLink::Plain(target))
     }
@@ -453,19 +458,19 @@ impl SquashfsInode {
     ) -> Result<usize> {
         // `system.*` has no handler in the image; refuse it before any table or index check.
         if name.namespace() == XattrNamespace::System {
-            return_errno_with_message!(
-                Errno::EOPNOTSUPP,
+            return Err(errno!(
+                EOPNOTSUPP,
                 "the image has no handler for system xattrs"
-            );
+            ));
         }
 
         let fs = self.mount();
         let context = fs.read_context();
         let Some(xattr_table) = fs.xattrs() else {
-            return_errno_with_message!(Errno::ENODATA, "the mount has no xattr table");
+            return Err(errno!(ENODATA, "the mount has no xattr table"));
         };
         let Some(xattr_index) = self.record().xattr_index(context)? else {
-            return_errno_with_message!(Errno::ENODATA, "the inode states no xattr index");
+            return Err(errno!(ENODATA, "the inode states no xattr index"));
         };
 
         let group = xattr_table.lookup(xattr_index, context)?;
@@ -505,7 +510,7 @@ impl SquashfsInode {
         let fs = self.mount();
         let context = fs.read_context();
         let Some(xattr_table) = fs.xattrs() else {
-            return_errno_with_message!(Errno::EOPNOTSUPP, "the image has no xattr table");
+            return Err(errno!(EOPNOTSUPP, "the image has no xattr table"));
         };
         let Some(xattr_index) = self.record().xattr_index(context)? else {
             return Ok(0);
@@ -517,12 +522,12 @@ impl SquashfsInode {
 
     /// Refuses to set an extended attribute on the read-only mount.
     pub(super) fn set_xattr_impl(&self) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     /// Refuses to remove an extended attribute from the read-only mount.
     pub(super) fn remove_xattr_impl(&self) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     pub(super) fn write_at_impl(
@@ -531,7 +536,7 @@ impl SquashfsInode {
         _reader: &mut VmReader,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
     pub(super) fn fs_impl(&self) -> Arc<dyn FileSystem> {
@@ -569,10 +574,10 @@ impl SquashfsInode {
 
         let start = fragment_in_block_offset as usize + page_offset_in_block;
         if start + page_len > decoded.len() {
-            return_errno_with_message!(
-                Errno::EIO,
+            return Err(errno!(
+                EIO,
                 "the fragment slice runs past the decoded block"
-            );
+            ));
         }
 
         locked_page.write_bytes(0, &decoded[start..start + page_len])?;
@@ -613,6 +618,10 @@ impl Squashfs {
 }
 
 impl PageCacheBackend for SquashfsInode {
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
+    }
+
     fn read_page_async(
         &self,
         idx: usize,
@@ -683,10 +692,10 @@ impl PageCacheBackend for SquashfsInode {
                 return Ok(());
             }
             DataBlockKind::ZeroLength => {
-                return_errno_with_message!(
-                    Errno::EIO,
+                return Err(errno!(
+                    EIO,
                     "the block list entry states a zero-length stored block"
-                );
+                ));
             }
             DataBlockKind::Stored => {}
         }
@@ -709,6 +718,6 @@ impl PageCacheBackend for SquashfsInode {
         _locked_page: LockedCachePage,
         _io_batch: &mut IoBatch,
     ) -> Result<()> {
-        return_errno_with_message!(Errno::EROFS, "the filesystem is read-only");
+        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 }
