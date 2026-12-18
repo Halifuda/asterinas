@@ -287,9 +287,7 @@ impl SquashfsInode {
 
         let fs = self.mount();
         let context = fs.read_context();
-        let mut cursor =
-            self.dir_record()
-                .cursor(context, OWN_ENTRIES_OFFSET, DirWalkMode::Lookup)?;
+        let mut cursor = self.dir_record().lookup_cursor(context, name)?;
 
         while let Some(entry) = cursor.next_entry()? {
             if entry.name() != name {

@@ -23,7 +23,7 @@ use super::{
         context::ReadContext,
         metadata::MetadataReader,
     },
-    dir::{DirCursor, DirWalkMode},
+    dir::{DirCursor, DirWalkMode, OWN_ENTRIES_OFFSET},
     fragment::FragmentTable,
 };
 use crate::prelude::*;
@@ -259,6 +259,23 @@ impl DirBody<'_> {
                 inode,
                 index_position,
             } => DirCursor::new_indexed(context, inode, *index_position, start, mode),
+        }
+    }
+
+    /// Returns a lookup cursor positioned by the directory index for `name`.
+    pub(in squashfs) fn lookup_cursor<'a>(
+        &self,
+        context: ReadContext<'a>,
+        name: &str,
+    ) -> Result<DirCursor<'a>> {
+        match self {
+            Self::Basic { inode } => {
+                DirCursor::new(context, inode, OWN_ENTRIES_OFFSET, DirWalkMode::Lookup)
+            }
+            Self::Extended {
+                inode,
+                index_position,
+            } => DirCursor::new_indexed_for_name(context, inode, *index_position, name.as_bytes()),
         }
     }
 
