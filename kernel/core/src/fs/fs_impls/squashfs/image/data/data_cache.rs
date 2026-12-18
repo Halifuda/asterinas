@@ -374,20 +374,19 @@ pub(super) fn validate_uncompressed_exact(
     Ok(())
 }
 
-/// Reads and decodes one stored block whose decoded length must match its key's expected length.
-pub(super) fn read_decoded_exact(
+/// Reads and decompresses one compressed block whose decoded length matches its expected length.
+pub(super) fn read_compressed_exact(
     image: &Image,
     decompressor: &Decompressor,
     key: BlockKey,
     stored_len: usize,
-    is_uncompressed: bool,
 ) -> Result<Vec<u8>> {
     read_decoded_block(
         image,
         decompressor,
         key,
         stored_len,
-        is_uncompressed,
+        false,
         ExpectedLength::Exact,
     )
 }

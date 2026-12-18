@@ -104,7 +104,9 @@ impl Image {
             return Err(errno!(EIO, "the image read runs past the stored bytes"));
         }
 
-        usize::try_from(position).map_err(|_| errno!(EIO, "the image offset overflows usize"))
+        Ok(usize::try_from(position).expect(
+            "a position within stored_bytes fits usize because Image::open bounds it by device capacity",
+        ))
     }
 
     /// Reads `writer.avail()` bytes starting at `position` into `writer`.

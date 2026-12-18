@@ -675,11 +675,11 @@ impl SquashfsInode {
         let mut remaining = total_pages;
         while remaining > 0 {
             let block = cur_idx / pages_per_block;
-            let offset_in_block_pages = cur_idx % pages_per_block;
-            let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
 
             if block >= block_count {
                 debug_assert_eq!(block, block_count);
+                let offset_in_block_pages = cur_idx % pages_per_block;
+                let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
                 let sub_bytes = (file_size - cur_idx * PAGE_SIZE).min(remaining * PAGE_SIZE);
                 self.read_fragment_pages(
                     &fs,

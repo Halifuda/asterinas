@@ -95,12 +95,11 @@ impl DataBlockDescriptor {
             "uncompressed blocks bypass through read_uncompressed_range"
         );
         let key = BlockKey::new(self.data_block_start, self.expected_len);
-        data_cache::read_decoded_exact(
+        data_cache::read_compressed_exact(
             context.image(),
             context.decompressor(),
             key,
             self.stored_len,
-            self.is_uncompressed,
         )
     }
 
