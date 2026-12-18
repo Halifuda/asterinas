@@ -26,7 +26,20 @@
 #  - VNC_PORT: VNC display number, default is "42" (TCP port 5942),
 #    ignored when QEMU_DISPLAY is set;
 #  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
-#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM;
+#  - SQUASHFS_TEST_IMAGES: colon- or space-separated squashfs image paths; when
+#    non-empty, attach each one as an extra virtio-blk device (drives x5..xN,
+#    serials "vsqfs" or "vsqfs0"..."vsqfsN").
+#  - SQUASHFS_FIO_IMAGE: path to the squashfs fio benchmark image; when set,
+#    attach it as one read-only virtio-blk disk at pcie.0 addr 0xa with serial
+#    "squashfs-fio". It requires the normal x86_64 scheme and no xfstests disks.
+#  - SQUASHFS_TEST_IMAGE: legacy single-image form, folded into the list when
+#    SQUASHFS_TEST_IMAGES is empty.
+#  - SQUASHFS_IMAGES: "off" turns the default image list off; any other value
+#    keeps it.
+#  - Default source: when SQUASHFS_TEST_IMAGES is empty and SQUASHFS_IMAGES is
+#    not "off", attach the images listed one absolute path per line in
+#    ./test/initramfs/build/squashfs-images/ci.list, if that file exists.
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -40,6 +53,27 @@ NETDEV=${NETDEV:-"user"}
 QEMU_DISPLAY=${QEMU_DISPLAY:-"vnc=0.0.0.0:${VNC_PORT:-42}"}
 CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
+SQUASHFS_TEST_IMAGE=${SQUASHFS_TEST_IMAGE:-}
+SQUASHFS_TEST_IMAGES=${SQUASHFS_TEST_IMAGES:-}
+SQUASHFS_FIO_IMAGE=${SQUASHFS_FIO_IMAGE:-}
+SQUASHFS_IMAGES=${SQUASHFS_IMAGES:-on}
+if [ -z "$SQUASHFS_TEST_IMAGES" ] && [ -n "$SQUASHFS_TEST_IMAGE" ]; then
+    SQUASHFS_TEST_IMAGES=$SQUASHFS_TEST_IMAGE
+fi
+# The CI subset is attached by default so that a plain `make run_kernel
+# AUTO_TEST=regression` exercises it; an explicit list above wins.
+SQUASHFS_CI_LIST=./test/initramfs/build/squashfs-images/ci.list
+if [ -z "$SQUASHFS_TEST_IMAGES" ] && [ "$SQUASHFS_IMAGES" != "off" ] && [ -f "$SQUASHFS_CI_LIST" ]; then
+    SQUASHFS_TEST_IMAGES=$(paste -sd: "$SQUASHFS_CI_LIST")
+fi
+SQUASHFS_IMAGE_ARGS=()
+if [ -n "$SQUASHFS_TEST_IMAGES" ]; then
+    IFS=' :' read -r -a SQUASHFS_IMAGE_ARGS <<< "$SQUASHFS_TEST_IMAGES"
+fi
+if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 19 ]; then
+    echo "SQUASHFS_TEST_IMAGES holds ${#SQUASHFS_IMAGE_ARGS[@]} images; at most 19 fit in q35 addresses 0xd..0x1f" 1>&2
+    exit 1
+fi
 
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "true" ] && \
    [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "false" ]; then
@@ -240,6 +274,16 @@ COMMON_QEMU_ARGS="\
     $ROOTFS_DRIVE_ARGS \
 "
 
+# Attach the squashfs test images; absent the variables, leave args unchanged.
+if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 0 ]; then
+    for i in "${!SQUASHFS_IMAGE_ARGS[@]}"; do
+        drive_id=$((5 + i))
+        COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
+    -drive if=none,format=raw,id=x$drive_id,file=${SQUASHFS_IMAGE_ARGS[$i]} \
+"
+    done
+fi
+
 # Add xfstests drives when the selected file system needs block devices.
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
@@ -303,6 +347,41 @@ else
         -device nvme,bus=pcie.0,addr=0x4,drive=nvme0n1,serial=nvme0n1 \
         $CONSOLE_ARGS \
         $IOMMU_EXTRA_ARGS \
+    "
+fi
+
+# Attach the squashfs test disks, if requested, before the xfstests disks.
+if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 0 ]; then
+    for i in "${!SQUASHFS_IMAGE_ARGS[@]}"; do
+        drive_id=$((5 + i))
+        if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -eq 1 ]; then
+            serial=vsqfs
+        else
+            serial=vsqfs$i
+        fi
+        if [ "$1" = "microvm" ]; then
+            QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-device,drive=x$drive_id,serial=$serial \
+    "
+        else
+            addr=$(printf '0x%x' $((13 + i)))
+            QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=$addr,drive=x$drive_id,serial=$serial,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+    "
+        fi
+    done
+fi
+
+# The squashfs fio benchmark attaches one additional read-only disk after the
+# three default disks. Its addr 0xa must stay free of the xfstests disks.
+if [ -n "${SQUASHFS_FIO_IMAGE:-}" ]; then
+    if [ "$1" != normal ] || [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = true ]; then
+        echo "Squashfs fio requires the normal x86_64 QEMU scheme and no xfstests disks" >&2
+        exit 1
+    fi
+    QEMU_ARGS="$QEMU_ARGS \
+        -drive if=none,format=raw,id=squashfsfio,file=$SQUASHFS_FIO_IMAGE,readonly=on,cache=none,aio=threads \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=squashfsfio,serial=squashfs-fio,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
     "
 fi
 

@@ -55,6 +55,14 @@ XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
 XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
 XFSTESTS_FS_TYPE ?= ext2
 XFSTESTS_DISK_SIZE ?= 12G
+SQUASHFS_IMAGES_DIR := $(BUILD_DIR)/squashfs-images
+SQUASHFS_HOST_TOOLS := $(BUILD_DIR)/squashfs-host-tools
+SQUASHFS_GEN_DIR := $(CUR_DIR)/src/regression/fs/squashfs/gen
+MKSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+UNSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/unsquashfs
+# Host-side fio dataset and images for the squashfs performance lane.
+SQUASHFS_FIO_DIR ?= $(BUILD_DIR)/squashfs-fio
+SQUASHFS_FIO_PROFILE ?= $(if $(filter %_plain,$(BENCHMARK)),plain,$(if $(filter %_lz4,$(BENCHMARK)),lz4,gzip))
 include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
@@ -99,6 +107,16 @@ else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
 else
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+endif
+
+# Only the x86_64 regression lane mounts the squashfs CI subset; other lanes and
+# images must not pay for generating it.
+ifeq ($(AUTO_TEST),regression)
+ifneq ($(INTEL_TDX),1)
+ifeq ($(TARGET_ARCH),x86_64)
+data-disk-images: squashfs-images
+endif
+endif
 endif
 
 .PHONY: $(INITRAMFS_IMAGE)
@@ -160,6 +178,7 @@ x86_64_pkgs:
 		-A conformance.ltp \
 		-A conformance.pjdfstest \
 		-A conformance.xfstests \
+		-A squashfsTools \
 		-A regression.package
 
 # Prebuild riscv64 packages
@@ -218,6 +237,148 @@ initramfs_pkgs:
 		--arg enableBenchmarkTest true \
 		--out-link $(PREBUILT_ROOT)/x86_64-initramfs-with-benchmark \
 		-A initramfs-image
+
+# The squashfs source directory and image generator; the stamp is refreshed
+# when either the generator or the manifest changes.
+SQFS_SRC := $(CUR_DIR)/src/regression/fs/squashfs
+SQUASHFS_GEN_INPUTS := $(wildcard $(SQUASHFS_GEN_DIR)/*.py) \
+	$(SQUASHFS_GEN_DIR)/pinned_version.txt \
+	$(SQFS_SRC)/images.sha256
+
+.PHONY: squashfs-host-tools
+squashfs-host-tools: $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+
+$(SQUASHFS_HOST_TOOLS)/bin/mksquashfs: $(CUR_DIR)/nix/default.nix $(CUR_DIR)/../../flake.lock
+	@mkdir -p $(BUILD_DIR)
+	@nix-build \
+		nix/default.nix \
+		--tarball-ttl $(NIXPKGS_CACHE_TTL) \
+		$(NIX_QUIET) \
+		--out-link $(SQUASHFS_HOST_TOOLS) \
+		-A squashfsTools
+
+.PHONY: squashfs-images
+squashfs-images: $(SQUASHFS_IMAGES_DIR)/.stamp
+
+$(SQUASHFS_IMAGES_DIR)/.stamp: $(SQUASHFS_GEN_INPUTS) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+	@mkdir -p $(SQUASHFS_IMAGES_DIR)
+	@command -v python3 >/dev/null || { echo "python3 is required to build the squashfs images" 1>&2; exit 1; }
+	python3 -I -B $(SQUASHFS_GEN_DIR)/gen_images.py \
+		--mksquashfs $(MKSQUASHFS) \
+		--out $(SQUASHFS_IMAGES_DIR)
+	python3 -I -B $(SQUASHFS_GEN_DIR)/check_images.py $(SQUASHFS_IMAGES_DIR)
+	@touch $@
+
+# Host-side fio dataset and images for the squashfs performance lane. The
+# dataset and images live under build/ and are never committed.
+.PHONY: squashfs-fio-image
+squashfs-fio-image: SHELL := /bin/bash
+squashfs-fio-image: $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+	@set -euo pipefail; \
+	export LC_ALL=C; \
+	profile="$(SQUASHFS_FIO_PROFILE)"; \
+	case "$$profile" in \
+		gzip) comp_opts=(-comp gzip) ;; \
+		plain) comp_opts=(-comp gzip -noI -noD) ;; \
+		lz4) comp_opts=(-comp lz4) ;; \
+		*) echo "Unsupported squashfs fio profile: $$profile" >&2; exit 1 ;; \
+	esac; \
+	work_dir="$(SQUASHFS_FIO_DIR)"; \
+	mkdir -p "$$work_dir/root"; \
+	work_dir=$$(cd "$$work_dir" && pwd); \
+	prepare_dataset() { \
+		local source_url=https://sun.aei.polsl.pl/~sdeor/corpus/silesia.zip; \
+		local archive_sha256=0626e25f45c0ffb5dc801f13b7c82a3b75743ba07e3a71835a41e3d9f63c77af; \
+		local file_sha256=f9967efd5b88e34ce9666fdc2fa87a5da1bd2ad80a0378b022c74b70b208ec31; \
+		local files=(dickens mozilla mr nci ooffice osdb reymont samba sao webster x-ray xml); \
+		local archive="$$work_dir/silesia.zip"; \
+		local dataset="$$work_dir/root/silesia.tar"; \
+		check_hash() { \
+			printf '%s  %s\n' "$$1" "$$2" | sha256sum --check --status; \
+		}; \
+		if [[ -f "$$dataset" ]]; then \
+			check_hash "$$file_sha256" "$$dataset" || { \
+				echo "Error: cached silesia.tar does not match the fixed dataset hash" >&2; \
+				exit 1; \
+			}; \
+			[[ -f "$$work_dir/dataset.txt" ]] && return 0; \
+		fi; \
+		local stage; \
+		stage=$$(mktemp -d "$$work_dir/dataset.XXXXXX"); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		if [[ ! -f "$$archive" ]]; then \
+			curl --fail --location --retry 2 --connect-timeout 20 --max-time 600 \
+				--output "$$stage/silesia.zip" "$$source_url"; \
+			check_hash "$$archive_sha256" "$$stage/silesia.zip"; \
+			mv "$$stage/silesia.zip" "$$archive"; \
+		fi; \
+		check_hash "$$archive_sha256" "$$archive" || { \
+			echo "Error: Silesia archive checksum mismatch: $$archive" >&2; \
+			exit 1; \
+		}; \
+		mkdir "$$stage/source"; \
+		unzip -q "$$archive" -d "$$stage/source"; \
+		local tar_options=(--sort=name --format=ustar --mtime=@0 --owner=0 --group=0 \
+			--numeric-owner --mode=0644 --blocking-factor=8); \
+		tar "$${tar_options[@]}" -C "$$stage/source" -cf "$$stage/silesia.tar" "$${files[@]}"; \
+		check_hash "$$file_sha256" "$$stage/silesia.tar"; \
+		local file_bytes; \
+		file_bytes=$$(stat -c %s "$$stage/silesia.tar"); \
+		[[ "$$file_bytes" -eq 211951616 ]]; \
+		{ \
+			printf 'source_url=%s\narchive_sha256=%s\nfile_sha256=%s\nfile_bytes=%s\n' \
+				"$$source_url" "$$archive_sha256" "$$file_sha256" "$$file_bytes"; \
+			tar --version | head -1; \
+			printf 'tar_options=%s\n' "$${tar_options[*]}"; \
+			(cd "$$stage/source" && sha256sum "$${files[@]}"); \
+		} > "$$stage/dataset.txt"; \
+		chmod 0644 "$$stage/silesia.tar"; \
+		mv "$$stage/silesia.tar" "$$dataset"; \
+		chmod 0755 "$$work_dir/root"; \
+		touch -d @0 "$$dataset" "$$work_dir/root"; \
+		mv "$$stage/dataset.txt" "$$work_dir/dataset.txt"; \
+		rm -rf "$$stage"; \
+		trap - EXIT; \
+		cat "$$work_dir/dataset.txt"; \
+	}; \
+	prepare_dataset; \
+	mksq_version=$$("$(MKSQUASHFS)" -version | head -1); \
+	image="$$work_dir/$$profile.img"; \
+	record="$$work_dir/$$profile.image.txt"; \
+	if [[ -f "$$image" && -f "$$record" ]] \
+		&& grep -Fqx "mksquashfs_version=$$mksq_version" "$$record" \
+		&& "$(UNSQUASHFS)" -cat "$$image" silesia.tar 2>/dev/null \
+			| cmp -s - "$$work_dir/root/silesia.tar"; then \
+		echo "Reusing $$image"; \
+		cat "$$record"; \
+		exit 0; \
+	fi; \
+	stage=$$(mktemp -d "$$work_dir/image.XXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	common_opts=(-b 4096 -noappend -all-root -processors 1 -mkfs-time 1700000000 -all-time 1700000000); \
+	{ \
+		printf 'profile=%s\nsource_file=silesia.tar\n' "$$profile"; \
+		printf 'mkfs_options=%s\n' "$${common_opts[*]} $${comp_opts[*]}"; \
+		printf 'mksquashfs_version=%s\n' "$$mksq_version"; \
+		printf 'mksquashfs_binary=%s\n' "$(MKSQUASHFS)"; \
+		sha256sum "$(MKSQUASHFS)"; \
+		sha256sum "$$work_dir/root/silesia.tar"; \
+	} > "$$stage/image.txt"; \
+	"$(MKSQUASHFS)" "$$work_dir/root" "$$stage/image.img" "$${common_opts[@]}" "$${comp_opts[@]}" \
+		> "$$stage/mkfs.txt" 2>&1; \
+	cat "$$stage/mkfs.txt"; \
+	"$(UNSQUASHFS)" -cat "$$stage/image.img" silesia.tar | cmp - "$$work_dir/root/silesia.tar"; \
+	hash=$$(sha256sum "$$stage/image.img" | cut -d' ' -f1); \
+	printf 'image_bytes=%s\nimage_sha256=%s\n' \
+		"$$(stat -c %s "$$stage/image.img")" "$$hash" >> "$$stage/image.txt"; \
+	cat "$$stage/mkfs.txt" >> "$$stage/image.txt"; \
+	mv "$$stage/image.txt" "$$record"; \
+	mv "$$stage/image.img" "$$image"; \
+	cat "$$record"
+
+ifneq ($(filter fio/squashfs_%,$(BENCHMARK)),)
+data-disk-images: squashfs-fio-image
+endif
 
 $(EXT2_IMAGE):
 	@mkdir -p $(BUILD_DIR)

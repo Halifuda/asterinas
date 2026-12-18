@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! Walking a directory's content into entries.
+//!
+//! A directory's content is a byte range of the directory table starting at the position
+//! the inode states; an index may move that start forward to a later directory header.
+
+#![short_vis_path::add(squashfs)]
+
+use alloc::string::String;
+
+use super::super::{
+    super::format::{
+        block::METADATA_BLOCK_SIZE,
+        dir::{
+            DirEntryHeader, DirHeader, DirIndexEntryHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN,
+        },
+        inode::{DirInode, InodeKind, InodeRef, LDirInode, MAX_DIR_ENTRY_TYPE},
+        metadata_ref::MetadataRef,
+    },
+    context::ReadContext,
+    metadata::MetadataReader,
+};
+use crate::prelude::*;
+
+/// The external offset of the synthesized `.` entry, which the walk reports when it visits it.
+pub(in squashfs) const DOT_ENTRY_OFFSET: usize = 1;
+
+/// The external offset just past the two synthesized entries, where the image's own entries
+/// begin.
+pub(in squashfs) const OWN_ENTRIES_OFFSET: usize = 3;
+
+/// A directory entry: its inode reference, inode number, kind, and name.
+pub(in squashfs) struct DirEntry {
+    inode_ref: InodeRef,
+    inode_number: u64,
+    kind: Option<InodeKind>,
+    name: String,
+}
+
+impl DirEntry {
+    pub(in squashfs) fn inode_ref(&self) -> InodeRef {
+        self.inode_ref
+    }
+
+    pub(in squashfs) fn inode_number(&self) -> u64 {
+        self.inode_number
+    }
+
+    pub(in squashfs) fn kind(&self) -> Option<InodeKind> {
+        self.kind
+    }
+
+    pub(in squashfs) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// How a walk reports a damaged directory stream.
+#[derive(Clone, Copy)]
+pub(in squashfs) enum DirWalkMode {
+    /// A damaged stream is `EIO`.
+    Lookup,
+    /// A damaged stream ends the listing without an error.
+    Readdir,
+}
+
+/// A cursor that walks one directory's content, one entry per call.
+pub(in squashfs) struct DirCursor<'a> {
+    reader: MetadataReader<'a>,
+    remaining: usize,
+    consumed: usize,
+    /// The external offset at or before which entries are already consumed.
+    resume_at: usize,
+    /// How the walk reports a damaged stream.
+    mode: DirWalkMode,
+    /// The directory header currently being walked, if any.
+    header: Option<DirHeader>,
+    /// The number of entries in the current header that have not been read yet.
+    entries_left: u32,
+    /// The bound on the inode numbers an entry may refer to.
+    inodes: u32,
+}
+
+impl<'a> DirCursor<'a> {
+    pub(in squashfs) fn new(
+        context: ReadContext<'a>,
+        inode: &DirInode,
+        start: usize,
+        mode: DirWalkMode,
+    ) -> Result<Self> {
+        Self::from_offset(
+            context,
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+            u32::from(inode.stored_size_plus_dot_entries()),
+            start,
+            mode,
+        )
+    }
+
+    /// Returns a cursor that starts at the header the directory index selects.
+    ///
+    /// A point whose directory data cannot be read ends the walk instead of failing it: the
+    /// index declines to serve the seek.
+    pub(in squashfs) fn new_indexed(
+        context: ReadContext<'a>,
+        inode: &LDirInode,
+        index_position: MetadataRef,
+        start: usize,
+        mode: DirWalkMode,
+    ) -> Result<Self> {
+        let mut cursor = Self::from_offset(
+            context,
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+            inode.stored_size_plus_dot_entries(),
+            start,
+            mode,
+        )?;
+
+        // The caller's offset counts the three bytes of `.` and `..`, which the index
+        // does not cover.
+        if start > OWN_ENTRIES_OFFSET {
+            let directory_table_start = context.image().super_block().directory_table_start();
+            let target = start - OWN_ENTRIES_OFFSET;
+            let mut reader = MetadataReader::new(context, index_position);
+            let mut selected: Option<(usize, u32)> = None;
+            for _ in 0..usize::from(inode.index_count()) {
+                let mut header_bytes = [0u8; size_of::<DirIndexEntryHeader>()];
+                if reader.read_exact(&mut header_bytes).is_err() {
+                    break;
+                }
+                let header = DirIndexEntryHeader::decode(&header_bytes)
+                    .expect("the index header buffer is exactly its size");
+                let name_len = header.name_len();
+                if name_len > MAX_NAME_LEN {
+                    break;
+                }
+                // Take the last index entry at or before the target; the first one past it
+                // ends the search.
+                let index = header.index() as usize;
+                if index > target {
+                    break;
+                }
+                let mut name_bytes = vec![0u8; name_len];
+                if reader.read_exact(&mut name_bytes).is_err() {
+                    break;
+                }
+                selected = Some((index, header.start_block()));
+            }
+
+            if let Some((index, start_block)) = selected {
+                let point = directory_table_start
+                    .checked_add(u64::from(start_block))
+                    .and_then(|block_position| {
+                        let in_block_offset =
+                            (index + usize::from(inode.in_block_offset())) % METADATA_BLOCK_SIZE;
+                        MetadataRef::new(block_position, in_block_offset)
+                    });
+                if let Some(point) = point {
+                    // Re-base the walk: `remaining` still holds the full content length here,
+                    // so subtract the index and replace the reader.
+                    cursor.consumed = index;
+                    cursor.remaining = cursor.remaining.saturating_sub(index);
+                    cursor.reader = MetadataReader::new(context, point);
+                    if cursor.remaining > 0 && !MetadataReader::contains(context, point) {
+                        cursor.remaining = 0;
+                    }
+                }
+            }
+        }
+
+        Ok(cursor)
+    }
+
+    /// Returns the walk's position as the caller numbers it: `.` and `..` occupy the first
+    /// three bytes, so the stored content starts at position 3.
+    pub(in squashfs) fn position(&self) -> usize {
+        self.consumed + OWN_ENTRIES_OFFSET
+    }
+
+    /// Returns the next entry, or `None` at the content's end or at a damaged stream that the
+    /// mode ends the walk at.
+    pub(in squashfs) fn next_entry(&mut self) -> Result<Option<DirEntry>> {
+        loop {
+            // Resume inside the current header; read a new one once its entries ran out.
+            let header = match self.header {
+                Some(header) => header,
+                None => {
+                    if self.remaining == 0 {
+                        return Ok(None);
+                    }
+                    if self.remaining < size_of::<DirHeader>() {
+                        return self.on_damage(Error::with_message(
+                            Errno::EIO,
+                            "the directory content ends inside a directory header",
+                        ));
+                    }
+
+                    let mut header_bytes = [0u8; size_of::<DirHeader>()];
+                    if let Err(error) = self.reader.read_exact(&mut header_bytes) {
+                        return self.on_damage(error);
+                    }
+                    self.remaining -= size_of::<DirHeader>();
+                    self.consumed += size_of::<DirHeader>();
+                    let header = DirHeader::decode(&header_bytes)
+                        .expect("the header buffer is exactly its size");
+
+                    let count = header.entry_count();
+                    if count > MAX_ENTRIES_PER_HEADER {
+                        return self.on_damage(Error::with_message(
+                            Errno::EIO,
+                            "the directory header covers more entries than the format allows",
+                        ));
+                    }
+                    self.header = Some(header);
+                    self.entries_left = count;
+                    header
+                }
+            };
+
+            if self.remaining < size_of::<DirEntryHeader>() {
+                return self.on_damage(Error::with_message(
+                    Errno::EIO,
+                    "the directory content ends inside an entry",
+                ));
+            }
+
+            let mut entry_bytes = [0u8; size_of::<DirEntryHeader>()];
+            if let Err(error) = self.reader.read_exact(&mut entry_bytes) {
+                return self.on_damage(error);
+            }
+            self.remaining -= size_of::<DirEntryHeader>();
+            self.consumed += size_of::<DirEntryHeader>();
+            let entry_header =
+                DirEntryHeader::decode(&entry_bytes).expect("the entry buffer is exactly its size");
+
+            let name_len = entry_header.name_len();
+            if name_len > MAX_NAME_LEN {
+                return self.on_damage(Error::with_message(
+                    Errno::EIO,
+                    "the entry name is longer than the format allows",
+                ));
+            }
+            if self.remaining < name_len {
+                return self.on_damage(Error::with_message(
+                    Errno::EIO,
+                    "the directory content ends inside an entry name",
+                ));
+            }
+
+            let mut name_bytes = vec![0u8; name_len];
+            if let Err(error) = self.reader.read_exact(&mut name_bytes) {
+                return self.on_damage(error);
+            }
+            self.remaining -= name_len;
+            self.consumed += name_len;
+
+            self.entries_left -= 1;
+            if self.entries_left == 0 {
+                self.header = None;
+            }
+
+            let entry_type = entry_header.entry_type();
+            let kind = if entry_type > MAX_DIR_ENTRY_TYPE {
+                // Only a listing needs the entry's type; a lookup reads the name
+                // and the inode reference alone.
+                match self.mode {
+                    DirWalkMode::Lookup => None,
+                    DirWalkMode::Readdir => return Ok(None),
+                }
+            } else {
+                InodeKind::from_dir_entry_type(entry_type)
+            };
+
+            // Skip the entries the caller has already consumed.
+            if self.position() <= self.resume_at {
+                continue;
+            }
+
+            let inode_ref = InodeRef::from_parts(
+                u64::from(header.inode_table_offset()),
+                entry_header.in_block_offset(),
+            )
+            .expect("a 32-bit table offset fits the 48-bit reference");
+            let inode_number = i64::from(header.first_entry_inode_number())
+                + i64::from(entry_header.inode_number_delta());
+            if inode_number < 1 || inode_number > i64::from(self.inodes) {
+                return self.on_damage(Error::with_message(
+                    Errno::EIO,
+                    "the entry's inode number is outside the image",
+                ));
+            }
+            let inode_number = inode_number as u64;
+            let Ok(name) = String::from_utf8(name_bytes) else {
+                return self.on_damage(Error::with_message(
+                    Errno::EIO,
+                    "the entry name is not valid UTF-8",
+                ));
+            };
+
+            return Ok(Some(DirEntry {
+                inode_ref,
+                inode_number,
+                kind,
+                name,
+            }));
+        }
+    }
+
+    /// Builds a cursor over a directory's content from the fields its inode states.
+    ///
+    /// The content is three bytes shorter than the stated length, which counts the `.` and `..`
+    /// names that the walk synthesizes.
+    fn from_offset(
+        context: ReadContext<'a>,
+        directory_table_offset: u32,
+        in_block_offset: u16,
+        stored_size_plus_dot_entries: u32,
+        start: usize,
+        mode: DirWalkMode,
+    ) -> Result<Self> {
+        let position = MetadataRef::from_table_offset(
+            directory_table_offset,
+            in_block_offset,
+            context.image().super_block().directory_table_start(),
+        )
+        .ok_or_else(|| {
+            Error::with_message(
+                Errno::EIO,
+                "the directory offset is past its metadata block",
+            )
+        })?;
+        let content_len =
+            (stored_size_plus_dot_entries as usize).saturating_sub(OWN_ENTRIES_OFFSET);
+
+        Ok(Self {
+            reader: MetadataReader::new(context, position),
+            remaining: content_len,
+            consumed: 0,
+            resume_at: start,
+            mode,
+            header: None,
+            entries_left: 0,
+            inodes: context.image().super_block().inodes(),
+        })
+    }
+
+    /// Returns the walk's answer for a damaged stream: `Ok(None)` for readdir,
+    /// `error` for lookup.
+    fn on_damage(&self, error: Error) -> Result<Option<DirEntry>> {
+        match self.mode {
+            DirWalkMode::Lookup => Err(error),
+            DirWalkMode::Readdir => Ok(None),
+        }
+    }
+}

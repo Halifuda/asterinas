@@ -1,0 +1,16 @@
+runtime_config:
+  smp: 1
+  mem: 8G
+  aster_scheme: 'null'
+  filesystem: squashfs
+  image_profile: gzip
+chart:
+  description: fio --rw=randread --size=full-file --io_size=10485760 --bs=4096 --direct=0
+  legend: Squashfs 10 mib random read bandwidth (gzip, fresh guest) on {system}
+  title: '[Squashfs] 10 MiB random read (gzip, buffered I/O, fresh guest)'
+  unit: MB/s
+result_extraction:
+  parser: fio_json
+  direction: read
+  workload: randread
+  io_bytes: 10485760

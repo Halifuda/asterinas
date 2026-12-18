@@ -278,6 +278,12 @@ runs:
         echo "Executing: $CMD"
         eval $CMD
 
+        # The squashfs subset must actually run: a missing image set only prints
+        # SKIP, so require the aggregate line with a positive pass count.
+        if [[ "${{ inputs.auto_test }}" == "regression" && "${{ inputs.intel_tdx }}" != "true" ]]; then
+          grep -Eq '^SQUASHFS RESULT pass=[1-9][0-9]* fail=0 ' qemu.log
+        fi
+
     - name: Run OSDK tests
       if: ${{ inputs.auto_test == 'osdk' }}
       shell: bash

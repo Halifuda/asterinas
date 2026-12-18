@@ -183,6 +183,9 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./ramfs/read_truncate_race
 ./ramfs/readdir
 
+echo "Start squashfs fs test......"
+./squashfs/run_test.sh
+
 ./rename/permission
 ./rename/same_inode
 TEST_TMPDIR=/tmp ./rename/replaced_link_count
