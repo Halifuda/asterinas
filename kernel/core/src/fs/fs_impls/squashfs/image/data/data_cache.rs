@@ -358,7 +358,7 @@ impl DataCache {
 }
 
 /// Validates that an uncompressed block matches its expected length and image bounds.
-fn validate_uncompressed_exact(
+pub(super) fn validate_uncompressed_exact(
     image: &Image,
     block_position: ImageOffset,
     stored_len: usize,
@@ -372,6 +372,24 @@ fn validate_uncompressed_exact(
     }
     image.check_range(block_position, stored_len)?;
     Ok(())
+}
+
+/// Reads and decodes one stored block whose decoded length must match its key's expected length.
+pub(super) fn read_decoded_exact(
+    image: &Image,
+    decompressor: &Decompressor,
+    key: BlockKey,
+    stored_len: usize,
+    is_uncompressed: bool,
+) -> Result<Vec<u8>> {
+    read_decoded_block(
+        image,
+        decompressor,
+        key,
+        stored_len,
+        is_uncompressed,
+        ExpectedLength::Exact,
+    )
 }
 
 /// Reads and decodes one stored block outside the cache lock.

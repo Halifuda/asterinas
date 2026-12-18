@@ -7,9 +7,13 @@
 //! The first data block sits at the record's stated position and
 //! each later one right after the previous; an all-zero entry is sparse, and a zero length
 //! with the uncompressed bit set is malformed (see [`DataBlockKind::ZeroLength`]).
-//! Blocks are read through [`DataBlockDescriptor::load`], never from the image directly.
+//! Partial compressed blocks are read through [`DataBlockDescriptor::load`], while full
+//! compressed blocks and uncompressed ranges bypass the data cache through
+//! [`DataBlockDescriptor::read_direct`] and [`DataBlockDescriptor::read_uncompressed_range`].
 
 #![short_vis_path::add(squashfs)]
+
+use alloc::vec::Vec;
 
 use super::{
     super::{
@@ -17,7 +21,7 @@ use super::{
         context::ReadContext,
         metadata::MetadataReader,
     },
-    data_cache::{BlockHold, BlockKey},
+    data_cache::{self, BlockHold, BlockKey},
     meta_index::{BlockListStart, MetaIndexPosition},
 };
 use crate::prelude::*;
@@ -51,11 +55,11 @@ impl DataBlockDescriptor {
         self.stored_len
     }
 
-    pub(super) fn expected_len(&self) -> usize {
+    pub(in squashfs) fn expected_len(&self) -> usize {
         self.expected_len
     }
 
-    pub(super) fn is_uncompressed(&self) -> bool {
+    pub(in squashfs) fn is_uncompressed(&self) -> bool {
         self.is_uncompressed
     }
 
@@ -81,6 +85,54 @@ impl DataBlockDescriptor {
             self.stored_len(),
             self.is_uncompressed(),
         )
+    }
+
+    /// Reads and decompresses a full compressed block directly, bypassing the data cache.
+    pub(in squashfs) fn read_direct(&self, context: ReadContext<'_>) -> Result<Vec<u8>> {
+        debug_assert_eq!(self.kind(), DataBlockKind::Stored);
+        debug_assert!(
+            !self.is_uncompressed,
+            "uncompressed blocks bypass through read_uncompressed_range"
+        );
+        let key = BlockKey::new(self.data_block_start, self.expected_len);
+        data_cache::read_decoded_exact(
+            context.image(),
+            context.decompressor(),
+            key,
+            self.stored_len,
+            self.is_uncompressed,
+        )
+    }
+
+    /// Validates the full uncompressed block and reads `[offset_in_block, +writer.avail())`.
+    pub(in squashfs) fn read_uncompressed_range(
+        &self,
+        context: ReadContext<'_>,
+        offset_in_block: usize,
+        writer: &mut VmWriter<'_>,
+    ) -> Result<()> {
+        debug_assert_eq!(self.kind(), DataBlockKind::Stored);
+        debug_assert!(
+            self.is_uncompressed,
+            "compressed blocks cannot be read by sub-range"
+        );
+        data_cache::validate_uncompressed_exact(
+            context.image(),
+            self.data_block_start,
+            self.stored_len,
+            self.expected_len,
+        )?;
+        debug_assert!(
+            offset_in_block
+                .checked_add(writer.avail())
+                .is_some_and(|end| end <= self.expected_len),
+            "the requested sub-range stays within the block's expected length"
+        );
+        // Whole-block validation already proved `data_block_start + stored_len <= stored_bytes`,
+        // and `offset_in_block <= expected_len == stored_len`, so this offset addition cannot wrap.
+        context
+            .image()
+            .read_into(self.data_block_start + offset_in_block as u64, writer)
     }
 }
 
