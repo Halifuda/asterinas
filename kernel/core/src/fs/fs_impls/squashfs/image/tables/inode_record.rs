@@ -312,11 +312,6 @@ impl<'a> DirBody<'a> {
             .saturating_sub(OWN_ENTRIES_OFFSET)
     }
 
-    /// Returns whether the directory is an extended directory with at least one index entry.
-    pub(in squashfs) fn has_index(&self) -> bool {
-        matches!(self, Self::Extended { inode, .. } if inode.index_count() > 0)
-    }
-
     /// Reads `out.len()` decoded directory bytes starting at logical byte `offset`.
     pub(in squashfs) fn read_bytes_at(
         &self,

@@ -76,12 +76,11 @@ enum DirIndexSeek<'a> {
 /// Reads directory bytes from a metadata stream or a cached extended directory.
 enum DirReader<'a> {
     Metadata(MetadataReader<'a>),
-    // Reads directly via `PageCache::read_bytes` assuming `Vmo::read` avoids per-call allocation.
+    // Reads directly via `PageCache::read_bytes`, assuming `Vmo::read` will drop its per-call allocation.
     Cached {
         cache: &'a PageCache,
         offset: usize,
         context: ReadContext<'a>,
-        dir_start: MetadataRef,
         inode: &'a LDirInode,
         index_position: MetadataRef,
     },
@@ -96,7 +95,6 @@ impl<'a> DirReader<'a> {
                 cache,
                 offset,
                 context,
-                dir_start,
                 inode,
                 index_position,
             } => match cache.read_bytes(*offset, out) {
@@ -106,8 +104,7 @@ impl<'a> DirReader<'a> {
                 }
                 Err(ostd::Error::IoError) => {
                     // `*offset` stays unadvanced so a cross-page field re-reads in full on fallback.
-                    let mut reader =
-                        open_reader_at(*context, *dir_start, inode, *index_position, *offset)?;
+                    let mut reader = open_reader_at(*context, inode, *index_position, *offset)?;
                     let result = reader.read_exact(out);
                     *self = Self::Metadata(reader);
                     result
@@ -149,7 +146,7 @@ fn select_dir_index(
                 if index > target {
                     break;
                 }
-                if reader.read_exact(&mut name_buf[..name_len]).is_err() {
+                if reader.skip(name_len).is_err() {
                     break;
                 }
             }
@@ -180,7 +177,6 @@ fn select_dir_index(
 /// Opens a metadata reader positioned at logical byte `target` using the index when possible.
 fn open_reader_at<'a>(
     context: ReadContext<'a>,
-    dir_start: MetadataRef,
     inode: &LDirInode,
     index_position: MetadataRef,
     target: usize,
@@ -191,6 +187,11 @@ fn open_reader_at<'a>(
     {
         (point, target - index)
     } else {
+        let dir_start = resolve_dir_start(
+            context,
+            inode.directory_table_offset(),
+            inode.in_block_offset(),
+        )?;
         (dir_start, target)
     };
     let mut reader = MetadataReader::new(context, start);
@@ -220,13 +221,7 @@ pub(super) fn read_bytes_at(
     offset: usize,
     out: &mut [u8],
 ) -> Result<()> {
-    let dir_start = resolve_dir_start(
-        context,
-        inode.directory_table_offset(),
-        inode.in_block_offset(),
-    )?;
-    let mut reader = open_reader_at(context, dir_start, inode, index_position, offset)?;
-    reader.read_exact(out)
+    open_reader_at(context, inode, index_position, offset)?.read_exact(out)
 }
 
 /// A cursor that walks one directory's content, one entry per call.
@@ -269,8 +264,9 @@ impl<'a> DirCursor<'a> {
 
     /// Returns a cursor that starts at the header the directory index selects.
     ///
-    /// A point whose directory data cannot be read ends the walk instead of failing it: the
-    /// index declines to serve the seek.
+    /// In [`DirWalkMode::Readdir`], a point whose directory data cannot be read ends the walk
+    /// with `Ok(None)` instead of failing it; in [`DirWalkMode::Lookup`], the failure surfaces as
+    /// `EIO` on the next read.
     pub(in squashfs) fn new_indexed(
         context: ReadContext<'a>,
         inode: &'a LDirInode,
@@ -495,7 +491,6 @@ impl<'a> DirCursor<'a> {
                 cache,
                 offset: 0,
                 context,
-                dir_start,
                 inode,
                 index_position,
             },
@@ -537,12 +532,12 @@ impl<'a> DirCursor<'a> {
         }
     }
 
-    /// Returns the walk's answer for a damaged stream: `Ok(None)` for readdir,
-    /// `error` for lookup.
+    /// Ends a readdir walk with `Ok(None)` on `EIO`, and propagates all other errors.
     fn on_damage(&self, error: Error) -> Result<Option<DirEntry>> {
         match self.mode {
             DirWalkMode::Lookup => Err(error),
-            DirWalkMode::Readdir => Ok(None),
+            DirWalkMode::Readdir if error.error() == Errno::EIO => Ok(None),
+            DirWalkMode::Readdir => Err(error),
         }
     }
 }

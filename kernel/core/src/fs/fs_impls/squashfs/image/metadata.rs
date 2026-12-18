@@ -399,8 +399,8 @@ impl<'a> MetadataReader<'a> {
         self.advance(len, |_| {})
     }
 
-    /// Advances the reader by `len` bytes, passing each block's slice to `on_chunk`.
-    fn advance(&mut self, mut remaining: usize, mut on_chunk: impl FnMut(&[u8])) -> Result<()> {
+    /// Advances the reader by `remaining` bytes, passing each block's slice to `on_chunk_fn`.
+    fn advance(&mut self, mut remaining: usize, mut on_chunk_fn: impl FnMut(&[u8])) -> Result<()> {
         // A block that runs out continues at the next stored block; there is no padding.
         while remaining > 0 {
             let block = self.context.metadata_cache().fetch(
@@ -415,7 +415,7 @@ impl<'a> MetadataReader<'a> {
 
             let decoded = block.decoded_bytes();
             let take = (decoded.len() - offset).min(remaining);
-            on_chunk(&decoded[offset..offset + take]);
+            on_chunk_fn(&decoded[offset..offset + take]);
             remaining -= take;
 
             self.position = if offset + take == decoded.len() {

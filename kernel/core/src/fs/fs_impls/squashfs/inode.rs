@@ -56,15 +56,16 @@ enum ReadRoute {
     Cached,
 }
 
-/// One inode of a mount: its decoded record and the page cache behind a regular file.
+/// One inode of a mount: its decoded record and optional page cache.
 pub(super) struct SquashfsInode {
     /// The decoded record this inode stands for.
     record: InodeRecord,
     /// The page cache of a regular file with content or an indexed extended directory above
     /// [`DIR_PAGE_CACHE_THRESHOLD`].
     ///
-    /// The mount is read-only and only reads through the cache, so the cache is
-    /// held inline without an outer lock.
+    /// The mount is read-only and only reads through the cache, so the cache is held inline without
+    /// an outer lock. Directory caches stay private and are omitted by [`Self::page_cache_impl`]
+    /// so directories are never exposed to `mmap`.
     page_cache: Option<PageCache>,
     fs: Weak<Squashfs>,
     /// The owning mount's shared page-cache error record.
@@ -99,10 +100,9 @@ impl SquashfsInode {
                 let size = lreg_inode.file_size() as usize;
                 Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
             }
-            InodeBody::ExtendedDir { .. } => {
-                let dir = record.dir();
-                let content_len = dir.content_len();
-                if content_len > DIR_PAGE_CACHE_THRESHOLD && dir.has_index() {
+            InodeBody::ExtendedDir { ldir_inode, .. } if ldir_inode.index_count() > 0 => {
+                let content_len = record.dir().content_len();
+                if content_len > DIR_PAGE_CACHE_THRESHOLD {
                     Some(PageCache::new_with_backend(
                         content_len,
                         inode_weak.clone() as _,
@@ -790,13 +790,11 @@ impl SquashfsInode {
     fn read_dir_page(&self, idx: usize, locked_page: LockedCachePage) -> Result<()> {
         let dir = self.dir_record();
         let content_len = dir.content_len();
-        let page_offset = idx
-            .checked_mul(PAGE_SIZE)
-            .expect("page index fits in usize");
         debug_assert!(
-            page_offset < content_len,
+            idx < content_len.div_ceil(PAGE_SIZE),
             "the page index lies within the directory content"
         );
+        let page_offset = idx * PAGE_SIZE;
         let to_read = PAGE_SIZE.min(content_len - page_offset);
         let mut buf = vec![0u8; to_read];
         dir.read_bytes_at(self.mount().read_context(), page_offset, &mut buf)?;

@@ -275,8 +275,6 @@ def build_mixed_tree(tree):
 def build_large_dir_tree(tree):
     """Writes a directory tree exercising large (> 64 KiB) and medium dirs."""
     base = os.path.join(tree, LARGE_DIR)
-    if os.path.isdir(base):
-        shutil.rmtree(base)
     make_dir(base)
     suffix = "x" * 234
     for subdir, count in (("large", LARGE_DIR_COUNT),
