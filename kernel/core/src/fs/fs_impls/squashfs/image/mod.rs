@@ -94,19 +94,30 @@ impl Image {
         &self.super_block
     }
 
-    pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
-        let offset = usize::try_from(position).expect("a 64-bit target holds every image offset");
+    /// Validates that `[position, position + len)` lies within the stored image bytes
+    /// and returns `position` as a device byte offset.
+    fn check_range(&self, position: ImageOffset, len: usize) -> Result<usize> {
         let end = position
-            .checked_add(out.len() as u64)
+            .checked_add(len as u64)
             .ok_or_else(|| errno!(EIO, "the image read overflows its position"))?;
         if end > self.super_block.stored_bytes() {
             return Err(errno!(EIO, "the image read runs past the stored bytes"));
         }
 
+        usize::try_from(position).map_err(|_| errno!(EIO, "the image offset overflows usize"))
+    }
+
+    /// Reads `writer.avail()` bytes starting at `position` into `writer`.
+    fn read_into(&self, position: ImageOffset, writer: &mut VmWriter<'_>) -> Result<()> {
+        let offset = self.check_range(position, writer.avail())?;
         self.device
-            .read(offset, &mut VmWriter::from(out).to_fallible())
+            .read(offset, writer)
             .map_err(|_| errno!(EIO, "the image could not be read"))?;
 
         Ok(())
+    }
+
+    pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
+        self.read_into(position, &mut VmWriter::from(out).to_fallible())
     }
 }

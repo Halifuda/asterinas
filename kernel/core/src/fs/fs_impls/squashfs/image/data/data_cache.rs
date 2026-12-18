@@ -287,49 +287,14 @@ impl DataCache {
             published: false,
         };
 
-        // Read into a storage buffer, then decode into an output buffer of the key's
-        // expected length; the two must not overlap, so they are separate buffers.
-        let mut stored = vec![0u8; stored_len];
-        image.read_exact_at(key.block_position(), &mut stored)?;
-
-        let decoded_bytes = if is_uncompressed {
-            if matches!(expected, ExpectedLength::Exact) {
-                if stored.len() != key.expected_len() {
-                    return Err(errno!(
-                        EIO,
-                        "the uncompressed block's length differs from its expected length"
-                    ));
-                }
-                stored
-            } else {
-                debug_assert!(
-                    stored.len() <= key.expected_len(),
-                    "an at-most block is no longer than its key's expected length"
-                );
-                stored
-            }
-        } else {
-            let mut decoded = vec![0u8; key.expected_len()];
-            let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
-            if matches!(expected, ExpectedLength::Exact) {
-                if decoded_len != key.expected_len() {
-                    return Err(errno!(
-                        EIO,
-                        "the decompressed block's length differs from its expected length"
-                    ));
-                }
-                decoded
-            } else {
-                debug_assert!(
-                    decoded_len <= key.expected_len(),
-                    "a block never decodes past its key's expected length"
-                );
-                // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
-                // padding, which a fragment reader would otherwise take for block bytes.
-                decoded.truncate(decoded_len);
-                decoded
-            }
-        };
+        let decoded_bytes = read_decoded_block(
+            image,
+            decompressor,
+            key,
+            stored_len,
+            is_uncompressed,
+            expected,
+        )?;
 
         let block = Arc::new(CachedBlock { key, decoded_bytes });
         {
@@ -389,5 +354,86 @@ impl DataCache {
         };
         debug_assert!(*pins > 0, "a hold goes back at most once");
         *pins -= 1;
+    }
+}
+
+/// Validates that an uncompressed block matches its expected length and image bounds.
+fn validate_uncompressed_exact(
+    image: &Image,
+    block_position: ImageOffset,
+    stored_len: usize,
+    expected_len: usize,
+) -> Result<()> {
+    if stored_len != expected_len {
+        return Err(errno!(
+            EIO,
+            "the uncompressed block's length differs from its expected length"
+        ));
+    }
+    image.check_range(block_position, stored_len)?;
+    Ok(())
+}
+
+/// Reads and decodes one stored block outside the cache lock.
+fn read_decoded_block(
+    image: &Image,
+    decompressor: &Decompressor,
+    key: BlockKey,
+    stored_len: usize,
+    is_uncompressed: bool,
+    expected: ExpectedLength,
+) -> Result<Vec<u8>> {
+    debug_assert!(stored_len > 0, "a sparse block has no stored bytes");
+    debug_assert!(
+        stored_len <= image.super_block().block_size(),
+        "a stored block holds no more bytes than the mount's block size"
+    );
+
+    if is_uncompressed {
+        if matches!(expected, ExpectedLength::Exact) {
+            validate_uncompressed_exact(
+                image,
+                key.block_position(),
+                stored_len,
+                key.expected_len(),
+            )?;
+            let mut decoded = vec![0u8; stored_len];
+            image.read_exact_at(key.block_position(), &mut decoded)?;
+            return Ok(decoded);
+        }
+
+        debug_assert!(
+            stored_len <= key.expected_len(),
+            "an at-most block is no longer than its key's expected length"
+        );
+        let mut stored = vec![0u8; stored_len];
+        image.read_exact_at(key.block_position(), &mut stored)?;
+        return Ok(stored);
+    }
+
+    // Read into a storage buffer, then decode into an output buffer of the key's
+    // expected length; the two must not overlap, so they are separate buffers.
+    let mut stored = vec![0u8; stored_len];
+    image.read_exact_at(key.block_position(), &mut stored)?;
+
+    let mut decoded = vec![0u8; key.expected_len()];
+    let decoded_len = decompressor.decompress(&stored, &mut decoded)?;
+    if matches!(expected, ExpectedLength::Exact) {
+        if decoded_len != key.expected_len() {
+            return Err(errno!(
+                EIO,
+                "the decompressed block's length differs from its expected length"
+            ));
+        }
+        Ok(decoded)
+    } else {
+        debug_assert!(
+            decoded_len <= key.expected_len(),
+            "a block never decodes past its key's expected length"
+        );
+        // Publish exactly `decoded_len` bytes: the rest of the buffer is zero
+        // padding, which a fragment reader would otherwise take for block bytes.
+        decoded.truncate(decoded_len);
+        Ok(decoded)
     }
 }
