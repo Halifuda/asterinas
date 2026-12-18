@@ -13,9 +13,9 @@ use super::{
     format::{block::METADATA_BLOCK_SIZE, dir::MAX_NAME_LEN, inode::InodeKind},
     fs::Squashfs,
     image::{
-        BlockListCursor, BlockListStart, DOT_ENTRY_OFFSET, DataBlockKind, DirBody, DirWalkMode,
-        InodeBody, InodeRecord, OWN_ENTRIES_OFFSET, ReadContext, SECTOR_SHIFT, XattrGroupReader,
-        XattrVisibility,
+        BlockListCursor, BlockListStart, DOT_ENTRY_OFFSET, DataBlockDescriptor, DataBlockKind,
+        DirBody, DirWalkMode, InodeBody, InodeRecord, OWN_ENTRIES_OFFSET, ReadContext,
+        SECTOR_SHIFT, XattrGroupReader, XattrVisibility,
     },
 };
 use crate::{
@@ -733,57 +733,7 @@ impl SquashfsInode {
                         "the block list entry states a zero-length stored block"
                     ));
                 }
-                DataBlockKind::Stored => match span.read_route(stored.is_uncompressed()) {
-                    ReadRoute::BypassCompressed => {
-                        let decoded = stored.read_direct(context)?;
-                        debug_assert_eq!(
-                            span.offset_in_block_bytes, 0,
-                            "a full-block bypass starts at byte zero"
-                        );
-                        debug_assert_eq!(
-                            span.sub_bytes,
-                            decoded.len(),
-                            "a full-block bypass covers the decoded block"
-                        );
-                        fill_pages_from_slice(pages, span.sub_pages, &decoded)?;
-                    }
-                    ReadRoute::BypassUncompressed if span.sub_pages == 1 => {
-                        let page = pages
-                            .next()
-                            .expect("the page iterator matches the declared run length");
-                        let mut writer = page.writer().to_fallible();
-                        writer.limit(span.sub_bytes);
-                        stored.read_uncompressed_range(
-                            context,
-                            span.offset_in_block_bytes,
-                            &mut writer,
-                        )?;
-                        if span.sub_bytes < PAGE_SIZE {
-                            page.fill_zeros(span.sub_bytes, PAGE_SIZE - span.sub_bytes)?;
-                        }
-                        page.set_up_to_date();
-                    }
-                    ReadRoute::BypassUncompressed => {
-                        let mut buf = vec![0u8; span.sub_bytes];
-                        stored.read_uncompressed_range(
-                            context,
-                            span.offset_in_block_bytes,
-                            &mut VmWriter::from(buf.as_mut_slice()).to_fallible(),
-                        )?;
-                        fill_pages_from_slice(pages, span.sub_pages, &buf)?;
-                    }
-                    ReadRoute::Cached => {
-                        let hold = stored.load(context)?;
-                        let slice = hold
-                            .decoded_bytes()
-                            .get(
-                                span.offset_in_block_bytes
-                                    ..span.offset_in_block_bytes + span.sub_bytes,
-                            )
-                            .expect("the cached block matches its expected length");
-                        fill_pages_from_slice(pages, span.sub_pages, slice)?;
-                    }
-                },
+                DataBlockKind::Stored => read_stored_block(context, &stored, &span, pages)?,
             }
 
             cur_idx += span.sub_pages;
@@ -908,6 +858,60 @@ impl BlockSpan {
             (false, false) => ReadRoute::Cached,
         }
     }
+}
+
+/// Reads one stored data block through the selected route into consecutive cache pages.
+fn read_stored_block(
+    context: ReadContext<'_>,
+    stored: &DataBlockDescriptor,
+    span: &BlockSpan,
+    pages: &mut impl Iterator<Item = LockedCachePage>,
+) -> Result<()> {
+    match span.read_route(stored.is_uncompressed()) {
+        ReadRoute::BypassCompressed => {
+            let decoded = stored.read_direct(context)?;
+            debug_assert_eq!(
+                span.offset_in_block_bytes, 0,
+                "a full-block bypass starts at byte zero"
+            );
+            debug_assert_eq!(
+                span.sub_bytes,
+                decoded.len(),
+                "a full-block bypass covers the decoded block"
+            );
+            fill_pages_from_slice(pages, span.sub_pages, &decoded)?;
+        }
+        ReadRoute::BypassUncompressed if span.sub_pages == 1 => {
+            let page = pages
+                .next()
+                .expect("the page iterator matches the declared run length");
+            let mut writer = page.writer().to_fallible();
+            writer.limit(span.sub_bytes);
+            stored.read_uncompressed_range(context, span.offset_in_block_bytes, &mut writer)?;
+            if span.sub_bytes < PAGE_SIZE {
+                page.fill_zeros(span.sub_bytes, PAGE_SIZE - span.sub_bytes)?;
+            }
+            page.set_up_to_date();
+        }
+        ReadRoute::BypassUncompressed => {
+            let mut buf = vec![0u8; span.sub_bytes];
+            stored.read_uncompressed_range(
+                context,
+                span.offset_in_block_bytes,
+                &mut VmWriter::from(buf.as_mut_slice()).to_fallible(),
+            )?;
+            fill_pages_from_slice(pages, span.sub_pages, &buf)?;
+        }
+        ReadRoute::Cached => {
+            let hold = stored.load(context)?;
+            let slice = hold
+                .decoded_bytes()
+                .get(span.offset_in_block_bytes..span.offset_in_block_bytes + span.sub_bytes)
+                .expect("the cached block matches its expected length");
+            fill_pages_from_slice(pages, span.sub_pages, slice)?;
+        }
+    }
+    Ok(())
 }
 
 /// Writes `data` across `count` consecutive locked cache pages and marks them up to date.

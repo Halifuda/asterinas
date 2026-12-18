@@ -35,7 +35,7 @@ mod tables;
 pub(super) use self::{
     context::ReadContext,
     data::{
-        block_list::{BlockListCursor, DataBlockKind},
+        block_list::{BlockListCursor, DataBlockDescriptor, DataBlockKind},
         data_cache::DataCache,
         meta_index::{BlockListStart, MetaIndex},
     },
