@@ -41,52 +41,6 @@ const INLINE_BLOCK_PAGES: usize = 32;
 /// Attaches a private page cache only to indexed directories larger than eight metadata blocks.
 const DIR_PAGE_CACHE_THRESHOLD: usize = 8 * METADATA_BLOCK_SIZE;
 
-/// Describes the contiguous slice of one data block covered by a page run.
-struct BlockSpan {
-    offset_in_block_bytes: usize,
-    sub_pages: usize,
-    sub_bytes: usize,
-    is_full_block: bool,
-}
-
-/// Selects how a stored data block reaches cache pages.
-enum ReadRoute {
-    BypassCompressed,
-    BypassUncompressed,
-    Cached,
-}
-
-impl BlockSpan {
-    /// Computes the page and byte span covered within the current data block.
-    fn next(cur_idx: usize, remaining: usize, pages_per_block: usize, expected_len: usize) -> Self {
-        let offset_in_block_pages = cur_idx % pages_per_block;
-        let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
-        let block_valid_pages = expected_len.div_ceil(PAGE_SIZE);
-        debug_assert!(
-            offset_in_block_pages < block_valid_pages,
-            "the page index lies within the block's valid pages"
-        );
-        let sub_pages = remaining.min(block_valid_pages - offset_in_block_pages);
-        let sub_bytes = (expected_len - offset_in_block_bytes).min(sub_pages * PAGE_SIZE);
-        let is_full_block = offset_in_block_pages == 0 && sub_pages == block_valid_pages;
-        Self {
-            offset_in_block_bytes,
-            sub_pages,
-            sub_bytes,
-            is_full_block,
-        }
-    }
-
-    /// Chooses the read route for a stored block from block coverage and compression state.
-    fn read_route(&self, is_uncompressed: bool) -> ReadRoute {
-        match (self.is_full_block, is_uncompressed) {
-            (true, false) => ReadRoute::BypassCompressed,
-            (_, true) => ReadRoute::BypassUncompressed,
-            (false, false) => ReadRoute::Cached,
-        }
-    }
-}
-
 /// One inode of a mount: its decoded record and optional page cache.
 pub(super) struct SquashfsInode {
     /// The decoded record this inode stands for.
@@ -631,61 +585,74 @@ impl SquashfsInode {
         &self.extension
     }
 
-    /// Opens a block list cursor positioned at `first_block` via a single `meta_index` lookup.
-    fn open_block_cursor<'a>(
-        &self,
-        context: ReadContext<'a>,
-        fs: &Squashfs,
-        block_list: &BlockListStart,
-        last_expected_len: usize,
-        first_block: usize,
-    ) -> Result<BlockListCursor<'a>> {
-        let start = fs.meta_index().position(
-            self.record().header().inode_number(),
-            block_list,
-            first_block,
-            context,
-        )?;
-        let mut cursor = BlockListCursor::new(context, block_list, last_expected_len, start);
-
-        let mut current = start.map(|point| point.data_block_index()).unwrap_or(0);
-        debug_assert!(
-            current <= first_block,
-            "the index point lies at or before the target"
-        );
-        while current < first_block {
-            cursor.next_block()?;
-            current += 1;
+    /// Maps an image inode kind to the VFS inode type.
+    fn vfs_inode_type(kind: InodeKind) -> InodeType {
+        match kind {
+            InodeKind::Dir | InodeKind::ExtendedDir => InodeType::Dir,
+            InodeKind::File | InodeKind::ExtendedFile => InodeType::File,
+            InodeKind::Symlink | InodeKind::ExtendedSymlink => InodeType::SymLink,
+            InodeKind::BlockDevice | InodeKind::ExtendedBlockDevice => InodeType::BlockDevice,
+            InodeKind::CharDevice | InodeKind::ExtendedCharDevice => InodeType::CharDevice,
+            InodeKind::Fifo | InodeKind::ExtendedFifo => InodeType::NamedPipe,
+            InodeKind::Socket | InodeKind::ExtendedSocket => InodeType::Socket,
         }
-        Ok(cursor)
+    }
+}
+
+impl Squashfs {
+    /// Validates the inode's xattr index, so a bad index fails at stat or open rather than at the
+    /// first getxattr.
+    fn validate_xattr_index(&self, record: &InodeRecord) -> Result<()> {
+        let context = self.read_context();
+        let Some(xattr_table) = self.xattrs() else {
+            return Ok(());
+        };
+        let Some(xattr_index) = record.xattr_index(context)? else {
+            return Ok(());
+        };
+        xattr_table.lookup(xattr_index, context)?;
+        Ok(())
+    }
+}
+
+impl PageCacheBackend for SquashfsInode {
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
     }
 
-    /// Reads `count` pages from the file's fragment tail under one fragment-block hold.
-    fn read_fragment_pages(
+    fn read_page_async(
         &self,
-        fs: &Squashfs,
-        context: ReadContext<'_>,
-        offset_in_block_bytes: usize,
-        count: usize,
-        sub_bytes: usize,
-        pages: &mut impl Iterator<Item = LockedCachePage>,
+        idx: usize,
+        locked_page: LockedCachePage,
+        _io_batch: &mut IoBatch,
     ) -> Result<()> {
-        let file = self.record().file();
-        let fragment_block = fs.fragments().lookup(file.fragment_index(), context)?;
-        let hold = fragment_block.load(context)?;
-        let decoded = hold.decoded_bytes();
-
-        let range = (file.fragment_in_block_offset() as usize)
-            .checked_add(offset_in_block_bytes)
-            .and_then(|start| start.checked_add(sub_bytes).map(|end| start..end))
-            .ok_or_else(|| errno!(EIO, "the fragment slice overflows"))?;
-        let slice = decoded
-            .get(range)
-            .ok_or_else(|| errno!(EIO, "the fragment slice runs past the decoded block"))?;
-
-        fill_pages_from_slice(pages, count, slice)
+        if self.type_impl().is_directory() {
+            return self.read_dir_page(idx, locked_page);
+        }
+        self.read_page_range(idx, 1, &mut core::iter::once(locked_page))
     }
 
+    fn read_pages_async(&self, pages: PageRun<'_>, _io_batch: &mut IoBatch) -> Result<()> {
+        if self.type_impl().is_directory() {
+            unreachable!("directory page cache does not use readahead");
+        }
+        let start_idx = pages.start_idx();
+        let total_pages = pages.len();
+        let mut pages = pages;
+        self.read_page_range(start_idx, total_pages, &mut pages)
+    }
+
+    fn write_page_async(
+        &self,
+        _idx: usize,
+        _locked_page: LockedCachePage,
+        _io_batch: &mut IoBatch,
+    ) -> Result<()> {
+        Err(errno!(EROFS, "the filesystem is read-only"))
+    }
+}
+
+impl SquashfsInode {
     /// Fills `total_pages` consecutive locked cache pages starting at `start_idx`.
     fn read_page_range(
         &self,
@@ -826,6 +793,61 @@ impl SquashfsInode {
         Ok(())
     }
 
+    /// Opens a block list cursor positioned at `first_block` via a single `meta_index` lookup.
+    fn open_block_cursor<'a>(
+        &self,
+        context: ReadContext<'a>,
+        fs: &Squashfs,
+        block_list: &BlockListStart,
+        last_expected_len: usize,
+        first_block: usize,
+    ) -> Result<BlockListCursor<'a>> {
+        let start = fs.meta_index().position(
+            self.record().header().inode_number(),
+            block_list,
+            first_block,
+            context,
+        )?;
+        let mut cursor = BlockListCursor::new(context, block_list, last_expected_len, start);
+
+        let mut current = start.map(|point| point.data_block_index()).unwrap_or(0);
+        debug_assert!(
+            current <= first_block,
+            "the index point lies at or before the target"
+        );
+        while current < first_block {
+            cursor.next_block()?;
+            current += 1;
+        }
+        Ok(cursor)
+    }
+
+    /// Reads `count` pages from the file's fragment tail under one fragment-block hold.
+    fn read_fragment_pages(
+        &self,
+        fs: &Squashfs,
+        context: ReadContext<'_>,
+        offset_in_block_bytes: usize,
+        count: usize,
+        sub_bytes: usize,
+        pages: &mut impl Iterator<Item = LockedCachePage>,
+    ) -> Result<()> {
+        let file = self.record().file();
+        let fragment_block = fs.fragments().lookup(file.fragment_index(), context)?;
+        let hold = fragment_block.load(context)?;
+        let decoded = hold.decoded_bytes();
+
+        let range = (file.fragment_in_block_offset() as usize)
+            .checked_add(offset_in_block_bytes)
+            .and_then(|start| start.checked_add(sub_bytes).map(|end| start..end))
+            .ok_or_else(|| errno!(EIO, "the fragment slice overflows"))?;
+        let slice = decoded
+            .get(range)
+            .ok_or_else(|| errno!(EIO, "the fragment slice runs past the decoded block"))?;
+
+        fill_pages_from_slice(pages, count, slice)
+    }
+
     /// Fills one directory page-cache page from the decoded directory stream.
     fn read_dir_page(&self, idx: usize, locked_page: LockedCachePage) -> Result<()> {
         let dir = self.dir_record();
@@ -840,71 +862,51 @@ impl SquashfsInode {
         dir.read_bytes_at(self.mount().read_context(), page_offset, &mut buf)?;
         fill_pages_from_slice(&mut core::iter::once(locked_page), 1, &buf)
     }
-
-    /// Maps an image inode kind to the VFS inode type.
-    fn vfs_inode_type(kind: InodeKind) -> InodeType {
-        match kind {
-            InodeKind::Dir | InodeKind::ExtendedDir => InodeType::Dir,
-            InodeKind::File | InodeKind::ExtendedFile => InodeType::File,
-            InodeKind::Symlink | InodeKind::ExtendedSymlink => InodeType::SymLink,
-            InodeKind::BlockDevice | InodeKind::ExtendedBlockDevice => InodeType::BlockDevice,
-            InodeKind::CharDevice | InodeKind::ExtendedCharDevice => InodeType::CharDevice,
-            InodeKind::Fifo | InodeKind::ExtendedFifo => InodeType::NamedPipe,
-            InodeKind::Socket | InodeKind::ExtendedSocket => InodeType::Socket,
-        }
-    }
 }
 
-impl Squashfs {
-    /// Validates the inode's xattr index, so a bad index fails at stat or open rather than at the
-    /// first getxattr.
-    fn validate_xattr_index(&self, record: &InodeRecord) -> Result<()> {
-        let context = self.read_context();
-        let Some(xattr_table) = self.xattrs() else {
-            return Ok(());
-        };
-        let Some(xattr_index) = record.xattr_index(context)? else {
-            return Ok(());
-        };
-        xattr_table.lookup(xattr_index, context)?;
-        Ok(())
-    }
+/// Describes the contiguous slice of one data block covered by a page run.
+struct BlockSpan {
+    offset_in_block_bytes: usize,
+    sub_pages: usize,
+    sub_bytes: usize,
+    is_full_block: bool,
 }
 
-impl PageCacheBackend for SquashfsInode {
-    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
-        &self.fs_error_record
-    }
+/// Selects how a stored data block reaches cache pages.
+enum ReadRoute {
+    BypassCompressed,
+    BypassUncompressed,
+    Cached,
+}
 
-    fn read_page_async(
-        &self,
-        idx: usize,
-        locked_page: LockedCachePage,
-        _io_batch: &mut IoBatch,
-    ) -> Result<()> {
-        if self.type_impl().is_directory() {
-            return self.read_dir_page(idx, locked_page);
+impl BlockSpan {
+    /// Computes the page and byte span covered within the current data block.
+    fn next(cur_idx: usize, remaining: usize, pages_per_block: usize, expected_len: usize) -> Self {
+        let offset_in_block_pages = cur_idx % pages_per_block;
+        let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
+        let block_valid_pages = expected_len.div_ceil(PAGE_SIZE);
+        debug_assert!(
+            offset_in_block_pages < block_valid_pages,
+            "the page index lies within the block's valid pages"
+        );
+        let sub_pages = remaining.min(block_valid_pages - offset_in_block_pages);
+        let sub_bytes = (expected_len - offset_in_block_bytes).min(sub_pages * PAGE_SIZE);
+        let is_full_block = offset_in_block_pages == 0 && sub_pages == block_valid_pages;
+        Self {
+            offset_in_block_bytes,
+            sub_pages,
+            sub_bytes,
+            is_full_block,
         }
-        self.read_page_range(idx, 1, &mut core::iter::once(locked_page))
     }
 
-    fn read_pages_async(&self, pages: PageRun<'_>, _io_batch: &mut IoBatch) -> Result<()> {
-        if self.type_impl().is_directory() {
-            unreachable!("directory page cache does not use readahead");
+    /// Chooses the read route for a stored block from block coverage and compression state.
+    fn read_route(&self, is_uncompressed: bool) -> ReadRoute {
+        match (self.is_full_block, is_uncompressed) {
+            (true, false) => ReadRoute::BypassCompressed,
+            (_, true) => ReadRoute::BypassUncompressed,
+            (false, false) => ReadRoute::Cached,
         }
-        let start_idx = pages.start_idx();
-        let total_pages = pages.len();
-        let mut pages = pages;
-        self.read_page_range(start_idx, total_pages, &mut pages)
-    }
-
-    fn write_page_async(
-        &self,
-        _idx: usize,
-        _locked_page: LockedCachePage,
-        _io_batch: &mut IoBatch,
-    ) -> Result<()> {
-        Err(errno!(EROFS, "the filesystem is read-only"))
     }
 }
 

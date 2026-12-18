@@ -399,37 +399,6 @@ impl<'a> MetadataReader<'a> {
         self.advance(len, |_| {})
     }
 
-    /// Advances the reader by `remaining` bytes, passing each block's slice to `on_chunk_fn`.
-    fn advance(&mut self, mut remaining: usize, mut on_chunk_fn: impl FnMut(&[u8])) -> Result<()> {
-        // A block that runs out continues at the next stored block; there is no padding.
-        while remaining > 0 {
-            let block = self.context.metadata_cache().fetch(
-                self.context.image(),
-                self.position.block_position(),
-                self.context.decompressor(),
-            )?;
-            let offset = self.position.in_block_offset();
-            if !block.contains_offset(offset) {
-                return Err(errno!(EIO, "the metadata offset is past its block"));
-            }
-
-            let decoded = block.decoded_bytes();
-            let take = (decoded.len() - offset).min(remaining);
-            on_chunk_fn(&decoded[offset..offset + take]);
-            remaining -= take;
-
-            self.position = if offset + take == decoded.len() {
-                MetadataRef::new(block.next_block_position(), 0)
-                    .expect("a metadata block starts at offset zero")
-            } else {
-                MetadataRef::new(block.block_position(), offset + take)
-                    .expect("an offset below the decoded length is below the metadata block size")
-            };
-        }
-
-        Ok(())
-    }
-
     /// Reads a span that lies inside one metadata block.
     ///
     /// A span that starts at or past the decoded bytes, or runs past their end, is `EIO`.
@@ -466,5 +435,36 @@ impl<'a> MetadataReader<'a> {
                 context.decompressor(),
             )
             .is_ok_and(|block| block.contains_offset(reference.in_block_offset()))
+    }
+
+    /// Advances the reader by `remaining` bytes, passing each block's slice to `on_chunk_fn`.
+    fn advance(&mut self, mut remaining: usize, mut on_chunk_fn: impl FnMut(&[u8])) -> Result<()> {
+        // A block that runs out continues at the next stored block; there is no padding.
+        while remaining > 0 {
+            let block = self.context.metadata_cache().fetch(
+                self.context.image(),
+                self.position.block_position(),
+                self.context.decompressor(),
+            )?;
+            let offset = self.position.in_block_offset();
+            if !block.contains_offset(offset) {
+                return Err(errno!(EIO, "the metadata offset is past its block"));
+            }
+
+            let decoded = block.decoded_bytes();
+            let take = (decoded.len() - offset).min(remaining);
+            on_chunk_fn(&decoded[offset..offset + take]);
+            remaining -= take;
+
+            self.position = if offset + take == decoded.len() {
+                MetadataRef::new(block.next_block_position(), 0)
+                    .expect("a metadata block starts at offset zero")
+            } else {
+                MetadataRef::new(block.block_position(), offset + take)
+                    .expect("an offset below the decoded length is below the metadata block size")
+            };
+        }
+
+        Ok(())
     }
 }

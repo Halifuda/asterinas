@@ -94,6 +94,20 @@ impl Image {
         &self.super_block
     }
 
+    pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
+        self.read_into(position, &mut VmWriter::from(out).to_fallible())
+    }
+
+    /// Reads `writer.avail()` bytes starting at `position` into `writer`.
+    fn read_into(&self, position: ImageOffset, writer: &mut VmWriter<'_>) -> Result<()> {
+        let offset = self.check_range(position, writer.avail())?;
+        self.device
+            .read(offset, writer)
+            .map_err(|_| errno!(EIO, "the image could not be read"))?;
+
+        Ok(())
+    }
+
     /// Validates that `[position, position + len)` lies within the stored image bytes
     /// and returns `position` as a device byte offset.
     fn check_range(&self, position: ImageOffset, len: usize) -> Result<usize> {
@@ -107,19 +121,5 @@ impl Image {
         Ok(usize::try_from(position).expect(
             "a position within stored_bytes fits usize because Image::open bounds it by device capacity",
         ))
-    }
-
-    /// Reads `writer.avail()` bytes starting at `position` into `writer`.
-    fn read_into(&self, position: ImageOffset, writer: &mut VmWriter<'_>) -> Result<()> {
-        let offset = self.check_range(position, writer.avail())?;
-        self.device
-            .read(offset, writer)
-            .map_err(|_| errno!(EIO, "the image could not be read"))?;
-
-        Ok(())
-    }
-
-    pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
-        self.read_into(position, &mut VmWriter::from(out).to_fallible())
     }
 }
