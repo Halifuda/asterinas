@@ -9,6 +9,9 @@
 
 #define _GNU_SOURCE
 
+#include <sys/mman.h>
+#include <time.h>
+
 #include "sqfs_test.h"
 
 #define ZERO_4K_SHA256 \
@@ -616,6 +619,262 @@ FN_TEST(lz4_reads)
 	TEST_RES(lstat(SQFS_MOUNT_POINT "/a.txt", &status), _ret == 0);
 	TEST_RES(status.st_size, _ret == 6);
 	TEST_RES((unsigned int)status.st_mode, _ret == (S_IFREG | 0644));
+	sqfs_umount();
+}
+END_TEST()
+
+static int sqfs_build_large_entry_path(char *out, size_t capacity,
+				       const char *dir, unsigned int index)
+{
+	int prefix_len = snprintf(out, capacity, "%s/e%04u_", dir, index);
+
+	if (prefix_len < 0 || (size_t)prefix_len + 234 + 1 > capacity) {
+		errno = ENAMETOOLONG;
+		return -1;
+	}
+	memset(out + prefix_len, 'x', 234);
+	out[prefix_len + 234] = '\0';
+	return 0;
+}
+
+/*
+ * Walks an open directory stream to EOF, counting non-dot entries and
+ * capturing the telldir() position immediately before the 100th and 250th
+ * non-dot entries so a subsequent seekdir() lands on those exact names.
+ */
+static int sqfs_scan_large_dir(DIR *dir, long *off100, char *name100,
+			       long *off250, char *name250, size_t cap,
+			       size_t *total_out)
+{
+	struct dirent *entry;
+	size_t total = 0;
+
+	*off100 = -1;
+	*off250 = -1;
+	name100[0] = '\0';
+	name250[0] = '\0';
+	for (;;) {
+		long pos = telldir(dir);
+
+		if (pos < 0)
+			return -1;
+		errno = 0;
+		entry = readdir(dir);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0)
+			continue;
+		total++;
+		if (total == 100) {
+			*off100 = pos;
+			snprintf(name100, cap, "%.*s", (int)cap - 1,
+				 entry->d_name);
+		} else if (total == 250) {
+			*off250 = pos;
+			snprintf(name250, cap, "%.*s", (int)cap - 1,
+				 entry->d_name);
+		}
+	}
+	if (errno != 0)
+		return -1;
+	*total_out = total;
+	errno = 0;
+	return 0;
+}
+
+static int sqfs_read_from_seek(DIR *dir, long offset, char *first_name,
+			       size_t cap, size_t *remaining_out)
+{
+	struct dirent *entry;
+	size_t remaining = 0;
+
+	seekdir(dir, offset);
+	first_name[0] = '\0';
+	for (;;) {
+		errno = 0;
+		entry = readdir(dir);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") == 0 ||
+		    strcmp(entry->d_name, "..") == 0)
+			continue;
+		if (remaining == 0)
+			snprintf(first_name, cap, "%.*s", (int)cap - 1,
+				 entry->d_name);
+		remaining++;
+	}
+	if (errno != 0)
+		return -1;
+	*remaining_out = remaining;
+	errno = 0;
+	return 0;
+}
+
+static int sqfs_count_non_dot(const char *relative, size_t *count_out)
+{
+	char path[SQFS_PATH_LEN];
+	struct dirent *entry;
+	size_t count = 0;
+	DIR *dir;
+
+	if (sqfs_path(path, sizeof(path), relative) != 0)
+		return -1;
+	dir = opendir(path);
+	if (dir == NULL)
+		return -1;
+	for (;;) {
+		errno = 0;
+		entry = readdir(dir);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") != 0 &&
+		    strcmp(entry->d_name, "..") != 0)
+			count++;
+	}
+	if (errno != 0) {
+		int saved = errno;
+
+		closedir(dir);
+		errno = saved;
+		return -1;
+	}
+	if (closedir(dir) != 0)
+		return -1;
+	*count_out = count;
+	errno = 0;
+	return 0;
+}
+
+static long long sqfs_elapsed_us(const struct timespec *start,
+				 const struct timespec *end)
+{
+	return (long long)(end->tv_sec - start->tv_sec) * 1000000LL +
+	       (long long)(end->tv_nsec - start->tv_nsec) / 1000LL;
+}
+
+FN_TEST(large_dir_and_mmap)
+{
+	static const char *const mmap_dirs[] = { "/", "/medium", "/large" };
+	static const struct {
+		const char *dir;
+		unsigned int indices[3];
+		unsigned int missing;
+	} lookup_cases[] = {
+		{ "/large", { 0, 150, 299 }, 300 },
+		{ "/medium", { 0, 100, 199 }, 200 },
+	};
+	char path[SQFS_PATH_LEN];
+	struct stat status;
+	long long cold_us = 0;
+	long long warm_total_us = 0;
+	size_t index;
+	size_t round;
+	DIR *dir;
+
+	SKIP_TEST_IF(!image_present);
+	TEST_SUCC(sqfs_mount("large_dir.sqfs"));
+
+	TEST_SUCC(sqfs_lstat("/large", &status));
+	TEST_RES(status.st_size - 3, _ret > 65536);
+	TEST_SUCC(sqfs_lstat("/medium", &status));
+	TEST_RES(status.st_size - 3, _ret <= 65536 && _ret > 40000);
+
+	for (index = 0; index < 3; index++) {
+		int fd;
+
+		TEST_SUCC(sqfs_path(path, sizeof(path), mmap_dirs[index]));
+		fd = TEST_SUCC(open(path, O_RDONLY | O_DIRECTORY));
+		if (fd >= 0) {
+			TEST(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0),
+			     ENODEV, _ret == MAP_FAILED);
+			TEST_SUCC(close(fd));
+		}
+	}
+
+	for (index = 0; index < 2; index++) {
+		size_t k;
+
+		for (k = 0; k < 3; k++) {
+			TEST_SUCC(sqfs_build_large_entry_path(
+				path, sizeof(path), lookup_cases[index].dir,
+				lookup_cases[index].indices[k]));
+			TEST_SUCC(sqfs_lstat(path, &status));
+			TEST_RES(S_ISREG(status.st_mode), _ret == 1);
+		}
+		TEST_SUCC(sqfs_build_large_entry_path(
+			path, sizeof(path), lookup_cases[index].dir,
+			lookup_cases[index].missing));
+		TEST_ERRNO(sqfs_lstat(path, &status), ENOENT);
+		snprintf(path, sizeof(path), "%s/e0000",
+			 lookup_cases[index].dir);
+		TEST_ERRNO(sqfs_lstat(path, &status), ENOENT);
+		snprintf(path, sizeof(path), "%s/z_missing",
+			 lookup_cases[index].dir);
+		TEST_ERRNO(sqfs_lstat(path, &status), ENOENT);
+	}
+
+	TEST_SUCC(sqfs_path(path, sizeof(path), "/large"));
+	dir = TEST_RES(opendir(path), _ret != NULL);
+	if (dir != NULL) {
+		long off100 = -1;
+		long off250 = -1;
+		char name100[SQFS_DIRENT_NAME_LEN];
+		char name250[SQFS_DIRENT_NAME_LEN];
+		char resumed[SQFS_DIRENT_NAME_LEN];
+		size_t total = 0;
+		size_t remaining = 0;
+
+		TEST_SUCC(sqfs_scan_large_dir(dir, &off100, name100, &off250,
+					      name250, sizeof(name100),
+					      &total));
+		TEST_RES(total, _ret == 300);
+		TEST_RES(off100, _ret >= 0);
+		TEST_RES(off250, _ret >= 0);
+
+		TEST_SUCC(sqfs_read_from_seek(dir, off100, resumed,
+					      sizeof(resumed), &remaining));
+		TEST_RES(strcmp(resumed, name100), _ret == 0);
+		TEST_RES(remaining, _ret == 201);
+
+		TEST_SUCC(sqfs_read_from_seek(dir, off250, resumed,
+					      sizeof(resumed), &remaining));
+		TEST_RES(strcmp(resumed, name250), _ret == 0);
+		TEST_RES(remaining, _ret == 51);
+
+		TEST_SUCC(closedir(dir));
+	}
+
+	/* Remount so round 0 measures a cold cache before the 19 warm rounds. */
+	sqfs_umount();
+	TEST_SUCC(sqfs_mount("large_dir.sqfs"));
+
+	for (round = 0; round < 20; round++) {
+		struct timespec t0;
+		struct timespec t1;
+		size_t count = 0;
+		long long us;
+		int rc_t0;
+		int rc;
+		int rc_t1;
+
+		rc_t0 = clock_gettime(CLOCK_MONOTONIC, &t0);
+		rc = sqfs_count_non_dot("/large", &count);
+		rc_t1 = clock_gettime(CLOCK_MONOTONIC, &t1);
+		TEST_RES(rc_t0, _ret == 0);
+		TEST_RES(rc, _ret == 0);
+		TEST_RES(rc_t1, _ret == 0);
+		TEST_RES(count, _ret == 300);
+		us = sqfs_elapsed_us(&t0, &t1);
+		if (round == 0)
+			cold_us = us;
+		else
+			warm_total_us += us;
+	}
+	fprintf(stderr,
+		"SQUASHFS PERF large_dir_readdir cold_us=%lld warm_rounds=19 warm_total_us=%lld warm_avg_us=%lld\n",
+		cold_us, warm_total_us, warm_total_us / 19);
+
 	sqfs_umount();
 }
 END_TEST()

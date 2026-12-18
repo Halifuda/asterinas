@@ -25,10 +25,13 @@ SELINUX_LONG = "S" * 200
 MIXED = "mixed"
 FOUR_K = "four_k"
 ONE_M_PURE = "one_m_pure"
+LARGE_DIR = "large_dir"
 MiB = 1024 * 1024
 GiB = 1024 * MiB
 BLOCK_4K = 4096
 BIGDIR_COUNT = 400
+LARGE_DIR_COUNT = 300
+MEDIUM_DIR_COUNT = 200
 # Byte offsets of the xattr index field in the two patched inodes.
 MIXED_XATTR_INDEX_OFFSETS = (13180, 13204)
 # The xattr index field's two states: the value mksquashfs states during
@@ -269,15 +272,35 @@ def build_mixed_tree(tree):
     write_empty_pseudo(tree, MIXED)
 
 
+def build_large_dir_tree(tree):
+    """Writes a directory tree exercising large (> 64 KiB) and medium dirs."""
+    base = os.path.join(tree, LARGE_DIR)
+    if os.path.isdir(base):
+        shutil.rmtree(base)
+    make_dir(base)
+    suffix = "x" * 234
+    for subdir, count in (("large", LARGE_DIR_COUNT),
+                          ("medium", MEDIUM_DIR_COUNT)):
+        directory = os.path.join(base, subdir)
+        make_dir(directory)
+        for index in range(count):
+            name = "e%04d_%s" % (index, suffix)
+            tree_file(os.path.join(directory, name), b"", 0o644)
+        set_time(directory)
+    set_time(base)
+    write_empty_pseudo(tree, LARGE_DIR)
+
+
 def prepare(tree):
-    """Writes the fragment, sparse and xattr trees and their pseudo files."""
-    for stale in (MIXED,):
+    """Writes the fragment, sparse, xattr and large-dir trees and pseudos."""
+    for stale in (MIXED, LARGE_DIR):
         if os.path.isdir(os.path.join(tree, stale)):
             shutil.rmtree(os.path.join(tree, stale))
     build_frag_tree(tree)
     build_four_k(tree)
     build_one_m_pure(tree)
     build_mixed_tree(tree)
+    build_large_dir_tree(tree)
 
 
 # --------------------------------------------------------------- image specs
@@ -352,6 +375,11 @@ IMAGES = {
         "source": "frag",
         "pseudo": "frag.pseudo",
         "options": ["-comp", "lz4", "-Xhc"],
+    },
+    "large_dir.sqfs": {
+        "source": LARGE_DIR,
+        "pseudo": LARGE_DIR + ".pseudo",
+        "options": ["-comp", "gzip", "-b", "4096"],
     },
     "lz4_options_absent.sqfs": {"derived": True},
     "lz4_bad_options_version.sqfs": {"derived": True},
