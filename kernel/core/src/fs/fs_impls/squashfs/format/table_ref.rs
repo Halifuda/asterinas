@@ -11,7 +11,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use crate::prelude::Pod;
+use crate::prelude::FromBytes;
 
 /// An eight-byte reference: a 48-bit table offset in the high six bytes, a 16-bit
 /// in-block offset in the low two.
@@ -37,10 +37,7 @@ impl TableRef {
 
     /// Decodes the pair from exactly its eight image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        Some(Self::from_bytes(bytes))
+        Self::read_from_bytes(bytes).ok()
     }
 
     /// Builds the pair from its two parts.

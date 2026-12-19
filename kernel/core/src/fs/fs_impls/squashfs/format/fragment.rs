@@ -14,7 +14,7 @@
 use ostd::const_assert;
 
 use super::{block::SizeWord, superblock::ImageOffset};
-use crate::prelude::Pod;
+use crate::prelude::FromBytes;
 
 /// One 16-byte fragment-table entry: where the fragment block starts, its size
 /// word, and four bytes the format reserves.
@@ -43,10 +43,7 @@ const_assert!(size_of::<FragmentEntry>() == 16);
 impl FragmentEntry {
     /// Decodes one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        let record = Self::from_bytes(bytes);
+        let record = Self::read_from_bytes(bytes).ok()?;
         let size = SizeWord::decode(record.size_word)?;
         // Zero stored bytes names no fragment block: a fragment entry has no sparse form.
         if size.stored_len() == 0 {

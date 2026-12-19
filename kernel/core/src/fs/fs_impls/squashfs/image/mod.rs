@@ -66,7 +66,7 @@ impl Image {
         // Read the record at position zero first; it states the bound every read obeys.
         let mut bytes = [0u8; size_of::<SuperBlock>()];
         device
-            .read(0, &mut VmWriter::from(bytes.as_mut_slice()).to_fallible())
+            .read_bytes(0, &mut bytes)
             .map_err(|_| errno!(EIO, "the superblock could not be read"))?;
 
         let super_block = SuperBlock::decode(&bytes).ok_or_else(|| {

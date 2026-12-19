@@ -14,7 +14,7 @@
 use ostd::const_assert;
 
 use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
-use crate::prelude::Pod;
+use crate::prelude::FromBytes;
 
 /// The type word's low byte, which names the namespace prefix.
 const XATTR_PREFIX_MASK: u16 = 0x00ff;
@@ -88,10 +88,7 @@ pub(in squashfs) struct XattrIdTableHeader {
 impl XattrIdTableHeader {
     /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        let header = Self::from_bytes(bytes);
+        let header = Self::read_from_bytes(bytes).ok()?;
         if header.xattr_ids == 0 {
             return None;
         }
@@ -136,10 +133,7 @@ const_assert!(size_of::<XattrIdEntry>() == 16);
 impl XattrIdEntry {
     /// Decodes the entry from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        Some(Self::from_bytes(bytes))
+        Self::read_from_bytes(bytes).ok()
     }
 
     /// Returns the reference to the id entry's attributes.
@@ -175,10 +169,7 @@ pub(in squashfs) struct XattrEntryHeader {
 impl XattrEntryHeader {
     /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        Some(Self::from_bytes(bytes))
+        Self::read_from_bytes(bytes).ok()
     }
 
     /// Returns the namespace prefix the type word names, or `None` for a byte the
@@ -226,10 +217,7 @@ pub(in squashfs) struct XattrValueHeader {
 impl XattrValueHeader {
     /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-        Some(Self::from_bytes(bytes))
+        Self::read_from_bytes(bytes).ok()
     }
 
     /// Returns the value's stored byte count.

@@ -13,7 +13,7 @@
 use ostd::{const_assert, mm::PAGE_SIZE};
 
 use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
-use crate::prelude::Pod;
+use crate::prelude::FromBytes;
 
 /// An absolute byte position in the image.
 pub(in squashfs) type ImageOffset = u64;
@@ -83,11 +83,7 @@ impl SuperBlock {
 
     /// Decodes the superblock from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<Self>() {
-            return None;
-        }
-
-        let record = Self::from_bytes(bytes);
+        let record = Self::read_from_bytes(bytes).ok()?;
         if record.magic != Self::MAGIC
             || record.major != Self::VERSION_MAJOR
             || record.minor != Self::VERSION_MINOR
