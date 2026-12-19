@@ -10,6 +10,7 @@
 //!
 //! | Submodule | Responsibility |
 //! |---|---|
+//! | [`clock_cache`] | The bounded single-flight CLOCK cache shared inside `image` |
 //! | [`context`] | The mount's read path, borrowed for one call |
 //! | [`data`] | The block lists, their cached blocks, and the index that shortens a walk |
 //! | [`decompress`] | The mount's handle on decompression |
@@ -26,6 +27,7 @@ use ostd::mm::VmIo;
 use super::format::superblock::{ImageOffset, SuperBlock};
 use crate::prelude::*;
 
+mod clock_cache;
 mod context;
 mod data;
 mod decompress;

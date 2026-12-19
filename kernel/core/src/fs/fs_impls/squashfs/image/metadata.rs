@@ -25,13 +25,7 @@
 
 #![short_vis_path::add(squashfs)]
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    vec::Vec,
-};
-
-use ostd::sync::WaitQueue;
+use alloc::{sync::Arc, vec::Vec};
 
 use super::{
     super::format::{
@@ -40,6 +34,7 @@ use super::{
         superblock::ImageOffset,
     },
     Image,
+    clock_cache::SingleFlightClockCache,
     context::ReadContext,
     decompress::Decompressor,
 };
@@ -50,6 +45,31 @@ use crate::prelude::*;
 /// Eight entries of at most [`METADATA_BLOCK_SIZE`] bytes each hold at most 64 KiB, and an
 /// entry is always one whole metadata block.
 const CACHED_BLOCK_LIMIT: usize = 8;
+
+/// The mount's bounded cache of decompressed metadata blocks.
+pub(in squashfs) struct MetadataCache {
+    cache: SingleFlightClockCache<ImageOffset, MetadataBlock>,
+}
+
+impl MetadataCache {
+    pub(in squashfs) fn new() -> Self {
+        Self {
+            cache: SingleFlightClockCache::new(CACHED_BLOCK_LIMIT),
+        }
+    }
+
+    /// Returns the block at `block_position`, sharing one fill with concurrent callers of the key.
+    fn fetch(
+        &self,
+        image: &Image,
+        block_position: ImageOffset,
+        decompressor: &Decompressor,
+    ) -> Result<Arc<MetadataBlock>> {
+        self.cache.get_or_fill(block_position, || {
+            MetadataBlock::load(image, block_position, decompressor)
+        })
+    }
+}
 
 struct MetadataBlock {
     block_position: ImageOffset,
@@ -115,259 +135,6 @@ impl MetadataBlock {
     /// Returns the image position where the next metadata block starts.
     fn next_block_position(&self) -> ImageOffset {
         self.next_block_position
-    }
-}
-
-/// One published block and its CLOCK reference mark.
-///
-/// A true mark grants the entry one sweep of grace: a sweep that reaches it while
-/// it is unpinned clears the mark, and only a later visit may drop the entry.
-/// A reader holds its own `Arc`, so the sweep drops the entry from the map without
-/// freeing bytes the reader still uses.
-struct CacheEntry {
-    /// The decoded block.
-    block: Arc<MetadataBlock>,
-    /// The second chance granted by a hit or a publish.
-    referenced: bool,
-}
-
-/// The published entries, the fills in flight, and the order a sweep visits published entries.
-///
-/// Every published entry appears in `clock` exactly once, and every key in `clock` maps to
-/// a published entry: a publisher inserts and pushes under one lock, and a trim pops a key
-/// before removing its entry.
-///
-/// The `inflight` table holds one fill queue per key and never enters `clock`;
-/// a key has either a published block or a fill in flight, never both;
-/// a trim ignores `inflight`.
-struct CacheInner {
-    /// The published entries, by image position.
-    blocks: BTreeMap<ImageOffset, CacheEntry>,
-    /// The keys in the order a sweep reaches them, oldest first.
-    clock: VecDeque<ImageOffset>,
-    /// The fill queues in flight, by image position.
-    inflight: BTreeMap<ImageOffset, Arc<WaitQueue>>,
-}
-
-/// The next action a fetch takes after checking the cache for one key.
-enum FetchStep {
-    /// A published block, together with the blocks a trim reclaimed for it.
-    Hit(Arc<MetadataBlock>, Vec<Arc<MetadataBlock>>),
-    /// A fill already in flight for the key.
-    Wait(Arc<WaitQueue>),
-    /// A newly inserted fill queue the caller owns.
-    Fill(Arc<WaitQueue>),
-}
-
-pub(in squashfs) struct MetadataCache {
-    inner: Mutex<CacheInner>,
-}
-
-impl MetadataCache {
-    pub(in squashfs) fn new() -> Self {
-        Self {
-            inner: Mutex::new(CacheInner {
-                blocks: BTreeMap::new(),
-                clock: VecDeque::new(),
-                inflight: BTreeMap::new(),
-            }),
-        }
-    }
-
-    /// Returns the block at `block_position`, sharing one fill with concurrent callers of the key.
-    fn fetch(
-        &self,
-        image: &Image,
-        block_position: ImageOffset,
-        decompressor: &Decompressor,
-    ) -> Result<Arc<MetadataBlock>> {
-        loop {
-            match self.next_step(block_position) {
-                FetchStep::Hit(block, released) => {
-                    // Free the reclaimed blocks after the lock is gone.
-                    drop(released);
-                    return Ok(block);
-                }
-                FetchStep::Wait(queue) => self.wait_for_change(block_position, &queue),
-                FetchStep::Fill(queue) => {
-                    return self.fill(block_position, image, decompressor, queue);
-                }
-            }
-        }
-    }
-
-    /// Returns the cache action for `block_position`, inserting a fill queue on a miss.
-    fn next_step(&self, block_position: ImageOffset) -> FetchStep {
-        let mut inner = self.inner.lock();
-        if let Some(block) = inner.hit(block_position) {
-            let released = inner.trim();
-            return FetchStep::Hit(block, released);
-        }
-        if let Some(queue) = inner.inflight.get(&block_position) {
-            return FetchStep::Wait(Arc::clone(queue));
-        }
-        let queue = Arc::new(WaitQueue::new());
-        inner.inflight.insert(block_position, Arc::clone(&queue));
-        FetchStep::Fill(queue)
-    }
-
-    /// Waits until `queue` is no longer the fill in flight for `block_position`.
-    fn wait_for_change(&self, block_position: ImageOffset, queue: &Arc<WaitQueue>) {
-        queue.wait_until(|| self.is_fill_replaced(block_position, queue).then_some(()));
-    }
-
-    /// Returns whether `queue` is no longer the fill in flight for `block_position`.
-    fn is_fill_replaced(&self, block_position: ImageOffset, queue: &Arc<WaitQueue>) -> bool {
-        let inner = self.inner.lock();
-        !inner
-            .inflight
-            .get(&block_position)
-            .is_some_and(|current| Arc::ptr_eq(current, queue))
-    }
-
-    /// Fills the key as its owner and publishes the decoded block.
-    fn fill(
-        &self,
-        block_position: ImageOffset,
-        image: &Image,
-        decompressor: &Decompressor,
-        queue: Arc<WaitQueue>,
-    ) -> Result<Arc<MetadataBlock>> {
-        let mut guard = FillGuard {
-            cache: self,
-            key: block_position,
-            queue,
-            published: false,
-        };
-        let block = Arc::new(MetadataBlock::load(image, block_position, decompressor)?);
-        let (removed, released) = {
-            let mut inner = self.inner.lock();
-            let is_own = inner
-                .inflight
-                .get(&block_position)
-                .is_some_and(|current| Arc::ptr_eq(current, &guard.queue));
-            let removed = if is_own {
-                inner.inflight.remove(&block_position)
-            } else {
-                None
-            };
-            debug_assert!(is_own, "the fill owner still owns its inflight queue");
-            inner.blocks.insert(
-                block_position,
-                CacheEntry {
-                    block: Arc::clone(&block),
-                    referenced: true,
-                },
-            );
-            inner.clock.push_back(block_position);
-            guard.published = true;
-            (removed, inner.trim())
-        };
-        drop(removed);
-        // Free the reclaimed blocks after the lock is gone.
-        drop(released);
-
-        Ok(block)
-    }
-}
-
-/// Removes a failed fill's queue and wakes its waiters when the fill exits.
-struct FillGuard<'a> {
-    cache: &'a MetadataCache,
-    key: ImageOffset,
-    queue: Arc<WaitQueue>,
-    published: bool,
-}
-
-impl Drop for FillGuard<'_> {
-    fn drop(&mut self) {
-        if !self.published {
-            let removed = {
-                let mut inner = self.cache.inner.lock();
-                let is_own = inner
-                    .inflight
-                    .get(&self.key)
-                    .is_some_and(|current| Arc::ptr_eq(current, &self.queue));
-                if is_own {
-                    inner.inflight.remove(&self.key)
-                } else {
-                    None
-                }
-            };
-            // Drop the removed queue outside the cache lock.
-            drop(removed);
-        }
-        // Wake after the lock is gone so waiters can recheck and retry or hit.
-        self.queue.wake_all();
-    }
-}
-
-impl CacheInner {
-    /// Returns the block at `key` after marking its entry as referenced.
-    fn hit(&mut self, key: ImageOffset) -> Option<Arc<MetadataBlock>> {
-        let entry = self.blocks.get_mut(&key)?;
-        entry.referenced = true;
-        Some(Arc::clone(&entry.block))
-    }
-
-    /// Reclaims entries above [`CACHED_BLOCK_LIMIT`], never waiting for a reader.
-    ///
-    /// Sweeps up to two revolutions: a marked unpinned entry loses its mark,
-    /// and a second visit evicts it unless pinned.
-    /// Pinned entries have a second strong reference.
-    /// Reclaimed blocks return through the value so the caller drops them after the lock.
-    fn trim(&mut self) -> Vec<Arc<MetadataBlock>> {
-        const REVOLUTIONS: usize = 2;
-        let mut released = Vec::new();
-        if self.blocks.len() <= CACHED_BLOCK_LIMIT {
-            return released;
-        }
-        // Reserve once: no push below can grow the vector.
-        released.reserve(self.blocks.len() - CACHED_BLOCK_LIMIT);
-
-        let mut progressed = false;
-        for _ in 0..REVOLUTIONS {
-            if self.blocks.len() <= CACHED_BLOCK_LIMIT {
-                return released;
-            }
-            // Walk each key once per revolution so pinned entries cannot keep it going.
-            let walk = self.clock.len();
-            for _ in 0..walk {
-                let Some(candidate) = self.clock.pop_front() else {
-                    break;
-                };
-                let evict = match self.blocks.get_mut(&candidate) {
-                    // The entry is removed only after its key is popped; this arm is defensive.
-                    None => continue,
-                    // A second strong reference means a caller or publisher still holds it.
-                    Some(entry) if Arc::strong_count(&entry.block) > 1 => false,
-                    Some(entry) if entry.referenced => {
-                        entry.referenced = false;
-                        progressed = true;
-                        false
-                    }
-                    Some(_) => true,
-                };
-                if !evict {
-                    self.clock.push_back(candidate);
-                    continue;
-                }
-                let entry = self
-                    .blocks
-                    .remove(&candidate)
-                    .expect("the key was just found in the map");
-                released.push(entry.block);
-                progressed = true;
-                if self.blocks.len() <= CACHED_BLOCK_LIMIT {
-                    return released;
-                }
-            }
-            // No eviction or cleared mark means the next revolution meets only pinned entries.
-            if !progressed {
-                break;
-            }
-        }
-        released
     }
 }
 

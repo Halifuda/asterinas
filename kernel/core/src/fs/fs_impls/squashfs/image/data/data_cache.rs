@@ -10,15 +10,13 @@
 
 #![short_vis_path::add(squashfs)]
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    vec::Vec,
+use alloc::{sync::Arc, vec::Vec};
+use core::marker::PhantomData;
+
+use super::super::{
+    super::format::superblock::ImageOffset, Image, clock_cache::SingleFlightClockCache,
+    decompress::Decompressor,
 };
-
-use ostd::sync::WaitQueue;
-
-use super::super::{super::format::superblock::ImageOffset, Image, decompress::Decompressor};
 use crate::prelude::*;
 
 /// Eight entries, the same budget and the same CLOCK scan the metadata cache spends.
@@ -52,38 +50,18 @@ impl BlockKey {
     }
 }
 
-struct CachedBlock {
-    key: BlockKey,
-    decoded_bytes: Vec<u8>,
-}
-
-impl CachedBlock {
-    fn key(&self) -> BlockKey {
-        self.key
-    }
-
-    fn decoded_bytes(&self) -> &[u8] {
-        &self.decoded_bytes
-    }
-}
-
 /// A hold that pins one cached block until it is dropped.
 ///
-/// It keeps the cached block's `Arc` alive, and `Drop` releases the cache's pin.
+/// It keeps the cached block's `Arc` alive until dropped, so the cache cannot
+/// evict the entry while it is held.
 pub(in squashfs) struct BlockHold<'a> {
-    cache: &'a DataCache,
-    block: Arc<CachedBlock>,
+    decoded_bytes: Arc<Vec<u8>>,
+    _cache: PhantomData<&'a DataCache>,
 }
 
 impl BlockHold<'_> {
     pub(in squashfs) fn decoded_bytes(&self) -> &[u8] {
-        self.block.decoded_bytes()
-    }
-}
-
-impl Drop for BlockHold<'_> {
-    fn drop(&mut self) {
-        self.cache.release(self.block.key());
+        &self.decoded_bytes
     }
 }
 
@@ -95,46 +73,7 @@ impl Drop for BlockHold<'_> {
 /// `CACHED_BLOCK_LIMIT` entries and evicts unpinned ones with a CLOCK scan.
 pub(in squashfs) struct DataCache {
     block_size: usize,
-    inner: Mutex<CacheInner>,
-}
-
-struct CacheInner {
-    entries: BTreeMap<BlockKey, CacheEntry>,
-    ring: VecDeque<BlockKey>,
-}
-
-enum CacheEntry {
-    Filling(Arc<WaitQueue>),
-    Ready {
-        block: Arc<CachedBlock>,
-        pins: usize,
-        referenced: bool,
-    },
-}
-
-struct FillGuard<'a> {
-    cache: &'a DataCache,
-    key: BlockKey,
-    published: bool,
-}
-
-impl Drop for FillGuard<'_> {
-    fn drop(&mut self) {
-        if self.published {
-            return;
-        }
-
-        let removed = {
-            let mut inner = self.cache.inner.lock();
-            let removed = inner.entries.remove(&self.key);
-            inner.ring.retain(|key| *key != self.key);
-            removed
-        };
-        // Wake after the entry is gone, so a woken caller takes the fill slot afresh.
-        if let Some(CacheEntry::Filling(wait_queue)) = removed {
-            wait_queue.wake_all();
-        }
-    }
+    cache: SingleFlightClockCache<BlockKey, Vec<u8>>,
 }
 
 /// The decoded-length rule a block decode or cache hit enforces.
@@ -150,10 +89,7 @@ impl DataCache {
     pub(in squashfs) fn new(block_size: usize) -> Self {
         Self {
             block_size,
-            inner: Mutex::new(CacheInner {
-                entries: BTreeMap::new(),
-                ring: VecDeque::new(),
-            }),
+            cache: SingleFlightClockCache::new(CACHED_BLOCK_LIMIT),
         }
     }
 
@@ -227,133 +163,28 @@ impl DataCache {
             ));
         }
 
-        let wait_queue = loop {
-            let mut inner = self.inner.lock();
-            if let Some(CacheEntry::Ready {
-                block,
-                pins,
-                referenced,
-            }) = inner.entries.get_mut(&key)
-            {
-                if matches!(expected, ExpectedLength::Exact)
-                    && block.decoded_bytes().len() != key.expected_len()
-                {
-                    return Err(errno!(
-                        EIO,
-                        "the cached block was decoded to a length other than its expected length"
-                    ));
-                }
-                *pins += 1;
-                *referenced = true;
-                return Ok(BlockHold {
-                    cache: self,
-                    block: Arc::clone(block),
-                });
-            }
-
-            let filling_queue = match inner.entries.get(&key) {
-                Some(CacheEntry::Filling(wait_queue)) => Some(Arc::clone(wait_queue)),
-                _ => None,
-            };
-            if let Some(wait_queue) = filling_queue {
-                drop(inner);
-                // The loop reattempts after this fill ends or another filler takes the key;
-                // waiting here again would sleep on a queue the new filler never wakes.
-                wait_queue.wait_until(|| {
-                    let inner = self.inner.lock();
-                    match inner.entries.get(&key) {
-                        Some(CacheEntry::Filling(current)) if Arc::ptr_eq(current, &wait_queue) => {
-                            None
-                        }
-                        _ => Some(()),
-                    }
-                });
-                continue;
-            }
-
-            let wait_queue = Arc::new(WaitQueue::new());
-            inner
-                .entries
-                .insert(key, CacheEntry::Filling(Arc::clone(&wait_queue)));
-            inner.ring.push_back(key);
-            break wait_queue;
-        };
-
-        // This call now owns the key's fill; a failure below must remove the
-        // entry and wake waiters.
-        let mut guard = FillGuard {
-            cache: self,
-            key,
-            published: false,
-        };
-
-        let decoded_bytes = read_decoded_block(
-            image,
-            decompressor,
-            key,
-            stored_len,
-            is_uncompressed,
-            expected,
-        )?;
-
-        let block = Arc::new(CachedBlock { key, decoded_bytes });
-        {
-            let mut inner = self.inner.lock();
-            inner.entries.insert(
+        let decoded_bytes = self.cache.get_or_fill(key, || {
+            read_decoded_block(
+                image,
+                decompressor,
                 key,
-                CacheEntry::Ready {
-                    block: Arc::clone(&block),
-                    pins: 1,
-                    referenced: true,
-                },
-            );
+                stored_len,
+                is_uncompressed,
+                expected,
+            )
+        })?;
 
-            // A hit marks the entry referenced; a publication then reclaims by clearing
-            // the marks it walks past and taking the first entry neither marked nor pinned.
-            if inner.ring.len() > CACHED_BLOCK_LIMIT {
-                // Walk each key at most once so pinned entries cannot keep the walk turning.
-                let walk = inner.ring.len();
-                for _ in 0..walk {
-                    let Some(candidate) = inner.ring.pop_front() else {
-                        break;
-                    };
-                    let evict = match inner.entries.get_mut(&candidate) {
-                        Some(CacheEntry::Ready {
-                            pins, referenced, ..
-                        }) if *pins == 0 => {
-                            if *referenced {
-                                *referenced = false;
-                                false
-                            } else {
-                                true
-                            }
-                        }
-                        Some(_) => false,
-                        None => continue,
-                    };
-                    if evict {
-                        inner.entries.remove(&candidate);
-                        break;
-                    }
-                    inner.ring.push_back(candidate);
-                }
-            }
-            guard.published = true;
+        if matches!(expected, ExpectedLength::Exact) && decoded_bytes.len() != key.expected_len() {
+            return Err(errno!(
+                EIO,
+                "the cached block was decoded to a length other than its expected length"
+            ));
         }
-        // Wake after releasing the lock, so a woken caller rechecks and sees the ready entry.
-        wait_queue.wake_all();
 
-        Ok(BlockHold { cache: self, block })
-    }
-
-    fn release(&self, key: BlockKey) {
-        let mut inner = self.inner.lock();
-        // A pinned entry is never reclaimed, so the key is still ready here.
-        let Some(CacheEntry::Ready { pins, .. }) = inner.entries.get_mut(&key) else {
-            unreachable!("a pinned entry stays ready until released");
-        };
-        debug_assert!(*pins > 0, "a hold goes back at most once");
-        *pins -= 1;
+        Ok(BlockHold {
+            decoded_bytes,
+            _cache: PhantomData,
+        })
     }
 }
 
