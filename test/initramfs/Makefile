@@ -57,7 +57,7 @@ XFSTESTS_FS_TYPE ?= ext2
 XFSTESTS_DISK_SIZE ?= 12G
 SQUASHFS_IMAGES_DIR := $(BUILD_DIR)/squashfs-images
 SQUASHFS_HOST_TOOLS := $(BUILD_DIR)/squashfs-host-tools
-SQUASHFS_GEN_DIR := $(CUR_DIR)/src/regression/fs/squashfs/gen
+SQUASHFS_GEN_SCRIPT := $(CUR_DIR)/src/regression/fs/squashfs/gen_images.sh
 MKSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 UNSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/unsquashfs
 # Host-side fio dataset and images for the squashfs performance lane.
@@ -109,13 +109,11 @@ else
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
 endif
 
-# Only the x86_64 regression lane mounts the squashfs CI subset; other lanes and
-# images must not pay for generating it.
+# Only the x86_64 regression lane mounts the squashfs test images; other lanes
+# and architectures must not pay for generating them.
 ifeq ($(AUTO_TEST),regression)
-ifneq ($(INTEL_TDX),1)
 ifeq ($(TARGET_ARCH),x86_64)
 data-disk-images: squashfs-images
-endif
 endif
 endif
 
@@ -238,13 +236,6 @@ initramfs_pkgs:
 		--out-link $(PREBUILT_ROOT)/x86_64-initramfs-with-benchmark \
 		-A initramfs-image
 
-# The squashfs source directory and image generator; the stamp is refreshed
-# when either the generator or the manifest changes.
-SQFS_SRC := $(CUR_DIR)/src/regression/fs/squashfs
-SQUASHFS_GEN_INPUTS := $(wildcard $(SQUASHFS_GEN_DIR)/*.py) \
-	$(SQUASHFS_GEN_DIR)/pinned_version.txt \
-	$(SQFS_SRC)/images.sha256
-
 .PHONY: squashfs-host-tools
 squashfs-host-tools: $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 
@@ -260,14 +251,8 @@ $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs: $(CUR_DIR)/nix/default.nix $(CUR_DIR)/../
 .PHONY: squashfs-images
 squashfs-images: $(SQUASHFS_IMAGES_DIR)/.stamp
 
-$(SQUASHFS_IMAGES_DIR)/.stamp: $(SQUASHFS_GEN_INPUTS) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
-	@mkdir -p $(SQUASHFS_IMAGES_DIR)
-	@command -v python3 >/dev/null || { echo "python3 is required to build the squashfs images" 1>&2; exit 1; }
-	python3 -I -B $(SQUASHFS_GEN_DIR)/gen_images.py \
-		--mksquashfs $(MKSQUASHFS) \
-		--out $(SQUASHFS_IMAGES_DIR)
-	python3 -I -B $(SQUASHFS_GEN_DIR)/check_images.py $(SQUASHFS_IMAGES_DIR)
-	@touch $@
+$(SQUASHFS_IMAGES_DIR)/.stamp: $(SQUASHFS_GEN_SCRIPT) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+	@"$(SQUASHFS_GEN_SCRIPT)" --mksquashfs "$(MKSQUASHFS)" --out "$(SQUASHFS_IMAGES_DIR)"
 
 # Host-side fio dataset and images for the squashfs performance lane. The
 # dataset and images live under build/ and are never committed.

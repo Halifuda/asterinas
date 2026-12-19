@@ -6,10 +6,10 @@
 /*
  * Shared machinery for the squashfs regression binaries.
  *
- * The images are attached as read-only virtio disks. A setup function reads
- * images.sha256, scans /dev/vd* and matches every manifest entry by size and
- * SHA-256, so a test never trusts a device name. When any image is missing the
- * whole binary skips: each test starts with SKIP_TEST_IF(!image_present).
+ * The ten positive images are attached as read-only virtio disks. Setup scans
+ * /dev/vd* and reads only the 96-byte squashfs superblock to match each image by
+ * its unique mkfs_time tag, compression id and block size, aborting immediately
+ * if any image is missing or duplicated.
  *
  * Everything here is static inline, because both binaries include this header
  * and -Wall -Werror rejects unused file-scope helpers.
@@ -18,6 +18,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,35 +31,84 @@
 #include <unistd.h>
 
 #include "../../common/test.h"
-#include "sqfs_sha256.h"
 
 #define SQFS_MOUNT_POINT "/test/squashfs"
-#define SQFS_MANIFEST "images.sha256"
-#define SQFS_MAX_IMAGE_SIZE (512 * 1024)
-/* Capacity of the manifest table; a longer manifest fails the setup. */
-#define SQFS_MAX_IMAGES 16
 #define SQFS_PATH_LEN 512
-#define SQFS_NAME_LEN 128
 #define SQFS_DEVICE_LEN 32
 #define SQFS_DIRENT_NAME_LEN 256
-/* squashfs superblock magic, reported by statfs as f_type. */
-#define SQFS_MAGIC 0x73717368
-/* The 128 KiB block size every corpus image is built with. */
-#define SQFS_BLOCK_SIZE 131072
-/* Build time of every corpus image (mkfs -all-time). */
+#define SQFS_SB_SIZE 96
+/* Squashfs superblock magic, also reported by statfs as f_type. */
+#define SQFS_MAGIC 0x73717368U
+/*
+ * Squashfs v4 superblock field offsets (bytes): s_magic at 0,
+ * mkfs_time at 8, block_size at 12, and compression_id at 20.
+ */
+#define SQFS_SB_MKFS_TIME_OFF 8
+#define SQFS_SB_BLOCK_SIZE_OFF 12
+#define SQFS_SB_COMP_ID_OFF 20
+#define SQFS_BLOCK_SIZE_4K 4096U
+#define SQFS_BLOCK_SIZE_128K 131072U
+#define SQFS_BLOCK_SIZE_1M 1048576U
 #define SQFS_EPOCH 1700000000
+#define SQFS_COMP_GZIP 1U
+#define SQFS_COMP_LZ4 5U
 /* uid/gid used to hide the trusted.* namespace from llistxattr. */
 #define SQFS_NOBODY_ID 65534
-/* SHA-256 of the whole /t_multi.bin, shared with the concurrent readers. */
-#define SQFS_T_MULTI_SHA256 \
-	"d181c52199c4fa7f9416172244db9f0fd7be293d7d09bc765093d89a970a8bcf"
 
-struct sqfs_image {
-	char name[SQFS_NAME_LEN];
-	long long size;
-	char sha256[SQFS_SHA256_HEX_LEN];
-	char device[SQFS_DEVICE_LEN];
+/* Pattern tags shared with gen_images.sh. */
+#define SQFS_TAG_F_4K 1U
+#define SQFS_TAG_F_ONEBLOCK 2U
+#define SQFS_TAG_SHARED_A 3U
+#define SQFS_TAG_SHARED_B 4U
+#define SQFS_TAG_SHARED_C 5U
+#define SQFS_TAG_EXACT128K 6U
+#define SQFS_TAG_MULTI 7U
+
+enum sqfs_image_id {
+	SQFS_IMG_BASE_PLAIN = 0,
+	SQFS_IMG_GZIP_FRAG,
+	SQFS_IMG_GZIP_B4K_SPARSE,
+	SQFS_IMG_GZIP_MIXED,
+	SQFS_IMG_GZIP_LARGE_DIR,
+	SQFS_IMG_LZ4_FRAG,
+	SQFS_IMG_LZ4_HC_FRAG,
+	SQFS_IMG_LZ4_B4K_SPARSE,
+	SQFS_IMG_LZ4_B1M_SPARSE,
+	SQFS_IMG_LZ4_MIXED_NOIX,
+	SQFS_IMG_COUNT,
 };
+
+struct sqfs_image_spec {
+	const char *name;
+	uint32_t mkfs_time;
+	uint16_t comp_id;
+	uint32_t block_size;
+};
+
+static const struct sqfs_image_spec sqfs_image_specs[SQFS_IMG_COUNT] = {
+	[SQFS_IMG_BASE_PLAIN] = { "base_plain.sqfs", 1700000001U,
+				  SQFS_COMP_GZIP, SQFS_BLOCK_SIZE_128K },
+	[SQFS_IMG_GZIP_FRAG] = { "gzip_frag.sqfs", 1700000002U, SQFS_COMP_GZIP,
+				 SQFS_BLOCK_SIZE_128K },
+	[SQFS_IMG_GZIP_B4K_SPARSE] = { "gzip_b4k_sparse.sqfs", 1700000003U,
+				       SQFS_COMP_GZIP, SQFS_BLOCK_SIZE_4K },
+	[SQFS_IMG_GZIP_MIXED] = { "gzip_mixed.sqfs", 1700000004U,
+				  SQFS_COMP_GZIP, SQFS_BLOCK_SIZE_4K },
+	[SQFS_IMG_GZIP_LARGE_DIR] = { "gzip_large_dir.sqfs", 1700000005U,
+				      SQFS_COMP_GZIP, SQFS_BLOCK_SIZE_4K },
+	[SQFS_IMG_LZ4_FRAG] = { "lz4_frag.sqfs", 1700000006U, SQFS_COMP_LZ4,
+				SQFS_BLOCK_SIZE_128K },
+	[SQFS_IMG_LZ4_HC_FRAG] = { "lz4_hc_frag.sqfs", 1700000007U,
+				   SQFS_COMP_LZ4, SQFS_BLOCK_SIZE_128K },
+	[SQFS_IMG_LZ4_B4K_SPARSE] = { "lz4_b4k_sparse.sqfs", 1700000008U,
+				      SQFS_COMP_LZ4, SQFS_BLOCK_SIZE_4K },
+	[SQFS_IMG_LZ4_B1M_SPARSE] = { "lz4_b1m_sparse.sqfs", 1700000009U,
+				      SQFS_COMP_LZ4, SQFS_BLOCK_SIZE_1M },
+	[SQFS_IMG_LZ4_MIXED_NOIX] = { "lz4_mixed_noix.sqfs", 1700000010U,
+				      SQFS_COMP_LZ4, SQFS_BLOCK_SIZE_4K },
+};
+
+static char sqfs_devices[SQFS_IMG_COUNT][SQFS_DEVICE_LEN];
 
 struct sqfs_dirent {
 	char name[SQFS_DIRENT_NAME_LEN];
@@ -66,141 +116,90 @@ struct sqfs_dirent {
 	unsigned long long ino;
 };
 
-/* Filled from images.sha256 by sqfs_manifest_load(). */
-static struct sqfs_image sqfs_images[SQFS_MAX_IMAGES];
-static int image_count;
-
-static int image_present;
-
-static inline int sqfs_manifest_load(void)
+static inline uint16_t sqfs_le16(const unsigned char *p)
 {
-	FILE *file = fopen(SQFS_MANIFEST, "r");
-	char line[256];
-	size_t index;
-
-	if (file == NULL)
-		return 0;
-	while (fgets(line, sizeof(line), file) != NULL) {
-		struct sqfs_image *image;
-		char hash[SQFS_SHA256_HEX_LEN];
-		char name[SQFS_NAME_LEN];
-		long long size;
-		int seen = 0;
-
-		if (sscanf(line, "%64s %lld %127s", hash, &size, name) != 3)
-			continue;
-		for (index = 0; index < (size_t)image_count; index++) {
-			if (strcmp(name, sqfs_images[index].name) == 0) {
-				seen = 1;
-				break;
-			}
-		}
-		if (seen)
-			continue;
-		if (image_count >= SQFS_MAX_IMAGES) {
-			fclose(file);
-			return 0;
-		}
-		image = &sqfs_images[image_count];
-		snprintf(image->name, sizeof(image->name), "%.*s",
-			 (int)sizeof(image->name) - 1, name);
-		snprintf(image->sha256, sizeof(image->sha256), "%.*s",
-			 (int)sizeof(image->sha256) - 1, hash);
-		image->size = size;
-		image_count++;
-	}
-	fclose(file);
-	return image_count > 0;
+	return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
 }
 
-static inline int sqfs_read_device(const char *path, unsigned char *buffer,
-				   size_t limit, size_t *total)
+static inline uint32_t sqfs_le32(const unsigned char *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+	       ((uint32_t)p[3] << 24);
+}
+
+static inline ssize_t sqfs_pread_full(int fd, unsigned char *buf, size_t len,
+				      off_t offset)
 {
 	size_t used = 0;
-	int fd = open(path, O_RDONLY);
 
-	if (fd < 0)
-		return -1;
-	while (used < limit) {
-		ssize_t got = read(fd, buffer + used, limit - used);
+	while (used < len) {
+		ssize_t got =
+			pread(fd, buf + used, len - used, offset + (off_t)used);
 
 		if (got < 0) {
 			if (errno == EINTR)
 				continue;
-			close(fd);
 			return -1;
 		}
 		if (got == 0)
 			break;
 		used += (size_t)got;
 	}
-	close(fd);
-	*total = used;
-	return 0;
+	return (ssize_t)used;
 }
 
-static inline int sqfs_scan_devices(void)
+FN_SETUP(sqfs_discover_images)
 {
-	long long max_size = 0;
-	size_t limit;
-	unsigned char *buffer;
-	int found = 0;
 	int letter;
 	size_t index;
 
-	for (index = 0; index < (size_t)image_count; index++) {
-		if (sqfs_images[index].size > max_size)
-			max_size = sqfs_images[index].size;
-	}
-	if (max_size <= 0 || max_size > SQFS_MAX_IMAGE_SIZE)
-		return 0;
-	limit = (size_t)max_size + 1;
-	buffer = malloc(limit);
-	if (buffer == NULL)
-		return 0;
-
 	for (letter = 'a'; letter <= 'z'; letter++) {
 		char path[SQFS_DEVICE_LEN];
-		char hash[SQFS_SHA256_HEX_LEN];
-		size_t total = 0;
+		unsigned char sb[SQFS_SB_SIZE];
+		ssize_t got;
+		uint32_t magic;
+		uint32_t mkfs_time;
+		uint32_t block_size;
+		uint16_t comp_id;
+		int fd;
 
 		snprintf(path, sizeof(path), "/dev/vd%c", letter);
-		if (sqfs_read_device(path, buffer, limit, &total) != 0)
+		fd = open(path, O_RDONLY);
+		if (fd < 0)
 			continue;
-		if (total == 0 || total > (size_t)max_size)
+		got = sqfs_pread_full(fd, sb, sizeof(sb), 0);
+		close(fd);
+		if (got != SQFS_SB_SIZE)
 			continue;
-		sqfs_sha256_hex(buffer, total, hash);
-		for (index = 0; index < (size_t)image_count; index++) {
-			struct sqfs_image *image = &sqfs_images[index];
+		magic = sqfs_le32(sb);
+		if (magic != SQFS_MAGIC)
+			continue;
+		mkfs_time = sqfs_le32(sb + SQFS_SB_MKFS_TIME_OFF);
+		block_size = sqfs_le32(sb + SQFS_SB_BLOCK_SIZE_OFF);
+		comp_id = sqfs_le16(sb + SQFS_SB_COMP_ID_OFF);
 
-			if (image->size != (long long)total ||
-			    image->device[0] != '\0' ||
-			    strcmp(image->sha256, hash) != 0)
+		for (index = 0; index < SQFS_IMG_COUNT; index++) {
+			if (sqfs_image_specs[index].mkfs_time != mkfs_time)
 				continue;
-			snprintf(image->device, sizeof(image->device), "%.*s",
-				 (int)sizeof(image->device) - 1, path);
-			found++;
+			CHECK_WITH(comp_id,
+				   _ret == sqfs_image_specs[index].comp_id);
+			CHECK_WITH(block_size,
+				   _ret == sqfs_image_specs[index].block_size);
+			CHECK_WITH(sqfs_devices[index][0], _ret == '\0');
+			snprintf(sqfs_devices[index],
+				 sizeof(sqfs_devices[index]), "%.*s",
+				 (int)sizeof(sqfs_devices[index]) - 1, path);
 			break;
 		}
 	}
-	free(buffer);
-	return found == image_count;
-}
 
-static inline const char *sqfs_device(const char *name)
-{
-	size_t index;
-
-	for (index = 0; index < (size_t)image_count; index++) {
-		if (strcmp(sqfs_images[index].name, name) == 0)
-			return sqfs_images[index].device;
+	for (index = 0; index < SQFS_IMG_COUNT; index++) {
+		if (sqfs_devices[index][0] == '\0') {
+			fprintf(stderr, "missing squashfs image: %s\n",
+				sqfs_image_specs[index].name);
+		}
+		CHECK_WITH(sqfs_devices[index][0], _ret != '\0');
 	}
-	return NULL;
-}
-
-FN_SETUP(sqfs_attach_images)
-{
-	image_present = sqfs_manifest_load() && sqfs_scan_devices();
 }
 END_SETUP()
 
@@ -215,23 +214,29 @@ static inline int sqfs_path(char *out, size_t capacity, const char *relative)
 	return 0;
 }
 
-static inline int sqfs_mount(const char *name)
+static inline int sqfs_mount(enum sqfs_image_id id)
 {
-	const char *device = sqfs_device(name);
+	const char *device;
 
-	if (device == NULL || device[0] == '\0') {
+	if ((unsigned int)id >= SQFS_IMG_COUNT || sqfs_devices[id][0] == '\0') {
 		errno = ENODEV;
 		return -1;
 	}
+	device = sqfs_devices[id];
 	if (mkdir(SQFS_MOUNT_POINT, 0755) != 0 && errno != EEXIST)
 		return -1;
 	errno = 0;
 	return mount(device, SQFS_MOUNT_POINT, "squashfs", MS_RDONLY, "");
 }
 
-static inline void sqfs_umount(void)
+static inline int sqfs_umount(void)
 {
-	(void)umount2(SQFS_MOUNT_POINT, MNT_DETACH);
+	if (umount(SQFS_MOUNT_POINT) != 0)
+		return -1;
+	if (rmdir(SQFS_MOUNT_POINT) != 0 && errno != ENOENT)
+		return -1;
+	errno = 0;
+	return 0;
 }
 
 static inline int sqfs_lstat(const char *relative, struct stat *status)
@@ -279,18 +284,54 @@ static inline int sqfs_owner_is(const char *relative, unsigned int uid,
 }
 
 /*
- * Reads [offset, offset + length) and compares its SHA-256 with want. A short
- * read or a digest mismatch is a plain failure with errno cleared; only a
- * syscall error leaves errno set, so TEST_RES reports the two differently.
+ * Asserts that the file ends at offset: a one-byte pread there must report
+ * end-of-file (zero bytes) without an error.
  */
-static inline int sqfs_check_digest(const char *relative, long long offset,
-				    size_t length, const char *want)
+static inline int sqfs_check_eof(const char *relative, long long offset)
 {
 	char path[SQFS_PATH_LEN];
-	char hex[SQFS_SHA256_HEX_LEN];
-	unsigned char *buffer;
+	unsigned char byte;
+	ssize_t got;
+	int fd;
+	int error;
+
+	if (sqfs_path(path, sizeof(path), relative) != 0)
+		return -1;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	errno = 0;
+	got = pread(fd, &byte, 1, offset);
+	error = errno;
+	close(fd);
+	if (got < 0 || (got == 0 && error != 0)) {
+		errno = error;
+		return -1;
+	}
+	if (got != 0) {
+		errno = 0;
+		return 1;
+	}
+	return 0;
+}
+
+typedef int (*sqfs_chunk_matcher_t)(const unsigned char *buf, size_t len,
+				    long long offset, const void *ctx);
+
+/*
+ * Reads length bytes from offset in chunks and checks each chunk with matcher.
+ * A short read or a matcher failure returns 1 with errno cleared; only a
+ * syscall error returns -1 with errno preserved.
+ */
+static inline int sqfs_check_range(const char *relative, long long offset,
+				   size_t length, sqfs_chunk_matcher_t matcher,
+				   const void *ctx)
+{
+	char path[SQFS_PATH_LEN];
+	unsigned char buffer[4096];
 	size_t total = 0;
 	long long position = offset;
+	int mismatch = 0;
 	int fd;
 
 	if (sqfs_path(path, sizeof(path), relative) != 0)
@@ -298,38 +339,112 @@ static inline int sqfs_check_digest(const char *relative, long long offset,
 	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return -1;
-	buffer = malloc(length == 0 ? 1 : length);
-	if (buffer == NULL) {
-		close(fd);
-		errno = ENOMEM;
-		return -1;
-	}
 	while (total < length) {
-		ssize_t got =
-			pread(fd, buffer + total, length - total, position);
+		size_t step = length - total;
+		ssize_t got;
 
+		if (step > sizeof(buffer))
+			step = sizeof(buffer);
+		got = sqfs_pread_full(fd, buffer, step, (off_t)position);
 		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			free(buffer);
+			int saved = errno;
+
 			close(fd);
+			errno = saved;
 			return -1;
 		}
 		if (got == 0)
 			break;
+		if (!matcher(buffer, (size_t)got, position, ctx))
+			mismatch = 1;
 		total += (size_t)got;
 		position += got;
 	}
 	close(fd);
-	if (total != length) {
-		free(buffer);
-		errno = 0;
-		return 1;
-	}
-	sqfs_sha256_hex(buffer, total, hex);
-	free(buffer);
 	errno = 0;
-	return strcmp(hex, want) == 0 ? 0 : 1;
+	if (total != length)
+		return 1;
+	return mismatch;
+}
+
+static inline int sqfs_match_fill(const unsigned char *buf, size_t len,
+				  long long offset, const void *ctx)
+{
+	unsigned char value = *(const unsigned char *)ctx;
+	size_t index;
+
+	(void)offset;
+	for (index = 0; index < len; index++) {
+		if (buf[index] != value)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Asserts that length bytes from offset are all value. A short read or a
+ * differing byte is a plain failure with errno cleared; only a syscall error
+ * leaves errno set.
+ */
+static inline int sqfs_check_fill(const char *relative, long long offset,
+				  size_t length, unsigned char value)
+{
+	return sqfs_check_range(relative, offset, length, sqfs_match_fill,
+				&value);
+}
+
+static inline int sqfs_match_text(const unsigned char *buf, size_t len,
+				  long long offset, const void *ctx)
+{
+	const char *want = ctx;
+
+	return memcmp(buf, want + offset, len) == 0;
+}
+
+/* Asserts that the first length bytes of a file equal want. */
+static inline int sqfs_check_text(const char *relative, const char *want,
+				  size_t length)
+{
+	return sqfs_check_range(relative, 0, length, sqfs_match_text, want);
+}
+
+/*
+ * Validates buf against the deterministic 16-byte line pattern
+ * "%06u:%08llx\n" starting at file byte offset.
+ */
+static inline int sqfs_pattern_match(const unsigned char *buf, size_t len,
+				     long long offset, unsigned int tag)
+{
+	char line[17];
+	long long last_line = -1;
+	size_t index;
+
+	for (index = 0; index < len; index++) {
+		long long pos = offset + (long long)index;
+		long long line_idx = pos / 16;
+
+		if (line_idx != last_line) {
+			snprintf(line, sizeof(line), "%06u:%08llx\n", tag,
+				 (unsigned long long)line_idx);
+			last_line = line_idx;
+		}
+		if (buf[index] != (unsigned char)line[pos % 16])
+			return 0;
+	}
+	return 1;
+}
+
+static inline int sqfs_match_pattern_ctx(const unsigned char *buf, size_t len,
+					 long long offset, const void *ctx)
+{
+	return sqfs_pattern_match(buf, len, offset, *(const unsigned int *)ctx);
+}
+
+static inline int sqfs_check_pattern(const char *relative, long long offset,
+				     size_t length, unsigned int tag)
+{
+	return sqfs_check_range(relative, offset, length,
+				sqfs_match_pattern_ctx, &tag);
 }
 
 static inline int sqfs_readdir(const char *relative, struct sqfs_dirent *out,
@@ -340,6 +455,7 @@ static inline int sqfs_readdir(const char *relative, struct sqfs_dirent *out,
 	size_t used = 0;
 	DIR *dir;
 
+	*count = 0;
 	if (sqfs_path(path, sizeof(path), relative) != 0)
 		return -1;
 	dir = opendir(path);
@@ -360,7 +476,10 @@ static inline int sqfs_readdir(const char *relative, struct sqfs_dirent *out,
 		errno = 0;
 	}
 	if (errno != 0) {
+		int saved = errno;
+
 		closedir(dir);
+		errno = saved;
 		return -1;
 	}
 	if (closedir(dir) != 0)
@@ -423,7 +542,7 @@ static inline ssize_t sqfs_listxattr_as_nobody(const char *relative, char *out,
 					       size_t size)
 {
 	char path[SQFS_PATH_LEN];
-	struct sqfs_xattr_reply reply;
+	struct sqfs_xattr_reply reply = { 0 };
 	int pipefd[2];
 	pid_t pid;
 	int status;
@@ -481,6 +600,24 @@ static inline ssize_t sqfs_listxattr_as_nobody(const char *relative, char *out,
 	}
 	errno = 0;
 	return (ssize_t)reply.result;
+}
+
+static inline int sqfs_xattr_list_has(const char *list, size_t len,
+				      const char *target)
+{
+	size_t pos = 0;
+
+	while (pos < len) {
+		const char *entry = list + pos;
+		size_t entry_len = strnlen(entry, len - pos);
+
+		if (entry_len == len - pos)
+			return 0;
+		if (strcmp(entry, target) == 0)
+			return 1;
+		pos += entry_len + 1;
+	}
+	return 0;
 }
 
 #endif
