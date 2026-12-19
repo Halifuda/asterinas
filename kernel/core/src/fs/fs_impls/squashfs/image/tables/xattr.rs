@@ -33,8 +33,7 @@ use super::super::{
             XattrValueHeader,
         },
     },
-    Image,
-    context::ReadContext,
+    Image, ReadContext,
     metadata::MetadataReader,
 };
 use crate::prelude::*;

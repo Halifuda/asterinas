@@ -3,7 +3,7 @@
 //! The five tables of the format and the reader that walks each: the inode, directory,
 //! fragment, id, and xattr tables.
 
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 
 use super::{
     super::format::{

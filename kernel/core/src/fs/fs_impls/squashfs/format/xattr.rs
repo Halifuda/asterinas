@@ -13,7 +13,10 @@
 
 use ostd::const_assert;
 
-use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
+use super::{
+    metadata_ref::{MetadataRef, TableRef},
+    superblock::ImageOffset,
+};
 use crate::prelude::FromBytes;
 
 /// The type word's low byte, which names the namespace prefix.

@@ -21,7 +21,6 @@ use super::{
         MetadataCache, MetadataReader, ReadContext, XattrIdTable,
     },
     inode::SquashfsInode,
-    inode_cache::InodeCache,
 };
 use crate::{
     fs::vfs::{
@@ -182,9 +181,14 @@ impl Squashfs {
         self.xattrs.as_ref()
     }
 
-    /// Returns the mount's inode cache.
-    pub(super) fn inode_cache(&self) -> &InodeCache {
-        &self.inode_cache
+    /// Returns the cached inode for `inode_number` if it is still live.
+    pub(super) fn lookup_cached_inode(&self, inode_number: u64) -> Option<Arc<dyn Inode>> {
+        self.inode_cache.lookup(inode_number)
+    }
+
+    /// Inserts `inode` into the mount's cache or returns the existing live instance.
+    pub(super) fn cache_inode(&self, inode_number: u64, inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
+        self.inode_cache.insert(inode_number, inode)
     }
 
     /// Returns the mount's shared page-cache error record.
@@ -248,5 +252,38 @@ impl Squashfs {
     /// Reports the mount as read-only.
     pub(super) fn flags_impl(&self) -> FsFlags {
         FsFlags::RDONLY
+    }
+}
+
+/// The inode cache of one mount: live inode instances held as weak references.
+///
+/// An inode with no other owner is freed; `insert` returns an existing live instance under
+/// the same inode number, so racing callers share one instance per inode number.
+struct InodeCache {
+    entries: Mutex<BTreeMap<u64, Weak<dyn Inode>>>,
+}
+
+impl InodeCache {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn lookup(&self, inode_number: u64) -> Option<Arc<dyn Inode>> {
+        self.entries
+            .lock()
+            .get(&inode_number)
+            .and_then(|inode| inode.upgrade())
+    }
+
+    fn insert(&self, inode_number: u64, inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
+        let mut entries = self.entries.lock();
+        if let Some(winner) = entries.get(&inode_number).and_then(|inode| inode.upgrade()) {
+            return winner;
+        }
+
+        entries.insert(inode_number, Arc::downgrade(&inode));
+        inode
     }
 }

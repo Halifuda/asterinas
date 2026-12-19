@@ -14,7 +14,10 @@
 
 use ostd::const_assert;
 
-use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
+use super::{
+    metadata_ref::{MetadataRef, TableRef},
+    superblock::ImageOffset,
+};
 use crate::prelude::TryFromInt;
 
 /// The image's no-attribute marker in an inode's xattr index field.

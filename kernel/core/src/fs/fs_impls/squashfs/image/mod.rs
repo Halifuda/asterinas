@@ -11,15 +11,10 @@
 //! | Submodule | Responsibility |
 //! |---|---|
 //! | [`clock_cache`] | The bounded single-flight CLOCK cache shared inside `image` |
-//! | [`context`] | The mount's read path, borrowed for one call |
 //! | [`data`] | The block lists, their cached blocks, and the index that shortens a walk |
 //! | [`decompress`] | The mount's handle on decompression |
 //! | [`metadata`] | The metadata stream, its block cache, and the reads across blocks |
 //! | [`tables`] | The five tables and the reader that walks each |
-
-#![short_vis_path::add(squashfs)]
-
-use alloc::sync::Arc;
 
 use aster_block::{BlockDevice, SECTOR_SIZE};
 use ostd::mm::VmIo;
@@ -28,14 +23,12 @@ use super::format::superblock::{ImageOffset, SuperBlock};
 use crate::prelude::*;
 
 mod clock_cache;
-mod context;
 mod data;
 mod decompress;
 mod metadata;
 mod tables;
 
 pub(super) use self::{
-    context::ReadContext,
     data::{
         block_list::{BlockListCursor, DataBlockDescriptor, DataBlockKind},
         data_cache::DataCache,
@@ -58,13 +51,13 @@ pub(super) use self::{
 /// range's length.
 /// Every later read is bounded by that number rather than by the device's size, because a
 /// device may hold more than one image.
-pub(in squashfs) struct Image {
+pub(super) struct Image {
     device: Arc<dyn BlockDevice>,
     super_block: SuperBlock,
 }
 
 impl Image {
-    pub(in squashfs) fn open(device: Arc<dyn BlockDevice>) -> Result<Self> {
+    pub(super) fn open(device: Arc<dyn BlockDevice>) -> Result<Self> {
         // Read the record at position zero first; it states the bound every read obeys.
         let mut bytes = [0u8; size_of::<SuperBlock>()];
         device
@@ -92,11 +85,11 @@ impl Image {
         })
     }
 
-    pub(in squashfs) fn super_block(&self) -> &SuperBlock {
+    pub(super) fn super_block(&self) -> &SuperBlock {
         &self.super_block
     }
 
-    pub(super) fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
+    fn read_exact_at(&self, position: ImageOffset, out: &mut [u8]) -> Result<()> {
         self.read_into(position, &mut VmWriter::from(out).to_fallible())
     }
 
@@ -123,5 +116,51 @@ impl Image {
         Ok(usize::try_from(position).expect(
             "a position within stored_bytes fits usize because Image::open bounds it by device capacity",
         ))
+    }
+}
+
+/// The mount's read path, borrowed for one call.
+///
+/// Bundling the opened image, metadata cache, decompressor, and data cache as one copyable
+/// value keeps a reader's signature to the position it starts at and keeps the bundle out of
+/// structures that outlive a call.
+#[derive(Clone, Copy)]
+pub(super) struct ReadContext<'a> {
+    image: &'a Image,
+    metadata_cache: &'a MetadataCache,
+    decompressor: &'a Decompressor,
+    data_cache: &'a DataCache,
+}
+
+impl<'a> ReadContext<'a> {
+    /// Binds one mount's read path for the duration of a call.
+    pub(super) fn new(
+        image: &'a Image,
+        metadata_cache: &'a MetadataCache,
+        decompressor: &'a Decompressor,
+        data_cache: &'a DataCache,
+    ) -> Self {
+        Self {
+            image,
+            metadata_cache,
+            decompressor,
+            data_cache,
+        }
+    }
+
+    pub(super) fn image(&self) -> &'a Image {
+        self.image
+    }
+
+    fn metadata_cache(&self) -> &'a MetadataCache {
+        self.metadata_cache
+    }
+
+    fn decompressor(&self) -> &'a Decompressor {
+        self.decompressor
+    }
+
+    fn data_cache(&self) -> &'a DataCache {
+        self.data_cache
     }
 }

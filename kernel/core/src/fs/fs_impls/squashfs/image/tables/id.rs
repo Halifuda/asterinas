@@ -17,8 +17,7 @@ use super::super::{
         metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
     },
-    Image,
-    context::ReadContext,
+    Image, ReadContext,
     metadata::MetadataReader,
 };
 use crate::prelude::*;

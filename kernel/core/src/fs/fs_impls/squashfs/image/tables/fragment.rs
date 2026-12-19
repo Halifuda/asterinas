@@ -18,8 +18,7 @@ use super::super::{
         block::METADATA_BLOCK_SIZE, fragment::FragmentEntry, metadata_ref::MetadataRef,
         superblock::ImageOffset,
     },
-    Image,
-    context::ReadContext,
+    Image, ReadContext,
     data::data_cache::BlockHold,
     metadata::MetadataReader,
 };

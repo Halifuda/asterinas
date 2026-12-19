@@ -22,7 +22,7 @@ use super::{
             metadata_ref::MetadataRef,
             superblock::{ImageOffset, SuperBlock},
         },
-        context::ReadContext,
+        ReadContext,
         metadata::MetadataReader,
     },
     dir::{self, DirCursor, DirWalkMode, OWN_ENTRIES_OFFSET},

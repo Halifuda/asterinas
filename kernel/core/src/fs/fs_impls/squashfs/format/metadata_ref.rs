@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The position of a byte inside a metadata stream.
+//! The position of a byte inside a metadata stream and the packed table-relative reference.
 //!
 //! A [`MetadataRef`] is an image position of a block plus a byte offset inside its
 //! decompressed payload.
@@ -8,6 +8,11 @@
 //! cannot be turned into a position by arithmetic, so a reader walks block by block.
 //! Offsets the image states relative to a table are resolved here against that table's
 //! image position.
+//!
+//! A [`TableRef`] is the eight-byte table-relative wire reference shared inside `format`
+//! by [`InodeRef`](super::inode::InodeRef) and [`XattrRef`](super::xattr::XattrRef),
+//! packing a 48-bit table offset and a 16-bit in-block offset before resolution to a
+//! [`MetadataRef`].
 
 #![short_vis_path::add(squashfs)]
 
@@ -65,5 +70,51 @@ impl MetadataRef {
     ) -> Option<Self> {
         let block_position = table_start.checked_add(relative_offset)?;
         Self::new(block_position, usize::from(in_block_offset))
+    }
+}
+
+/// An eight-byte reference: a 48-bit table offset in the high six bytes, a 16-bit
+/// in-block offset in the low two.
+///
+/// The bytes are the format's own, so `size_of::<TableRef>()` is the record's width
+/// and the type can be read straight out of the image.
+/// The packed word is the table offset shifted above the in-block offset; the split point
+/// is `u16::BITS`, derived from the in-block offset's width rather than written down.
+///
+/// # Invariants
+///
+/// The table offset is the packed word's high 48 bits, so a decoded value cannot
+/// exceed the bound; [`TableRef::from_parts`] checks its argument before packing it.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct TableRef {
+    packed: u64,
+}
+
+impl TableRef {
+    /// The bits the packed word gives the in-block offset; the rest is the table offset.
+    const IN_BLOCK_OFFSET_BITS: u32 = u16::BITS;
+
+    /// Builds the pair from its two parts.
+    ///
+    /// Returns `None` when the table offset does not fit the 48 bits the format
+    /// gives it, so a caller cannot silently truncate an image position.
+    pub(super) fn from_parts(table_offset: u64, in_block_offset: u16) -> Option<Self> {
+        if table_offset >> (u64::BITS - Self::IN_BLOCK_OFFSET_BITS) != 0 {
+            return None;
+        }
+        Some(Self {
+            packed: (table_offset << Self::IN_BLOCK_OFFSET_BITS) | u64::from(in_block_offset),
+        })
+    }
+
+    /// Returns the offset inside the reference's table.
+    pub(super) fn table_offset(&self) -> u64 {
+        self.packed >> Self::IN_BLOCK_OFFSET_BITS
+    }
+
+    /// Returns the offset inside the decoded metadata block.
+    pub(super) fn in_block_offset(&self) -> u16 {
+        self.packed as u16
     }
 }

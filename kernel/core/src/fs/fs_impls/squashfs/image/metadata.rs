@@ -33,9 +33,8 @@ use super::{
         metadata_ref::MetadataRef,
         superblock::ImageOffset,
     },
-    Image,
+    Image, ReadContext,
     clock_cache::SingleFlightClockCache,
-    context::ReadContext,
     decompress::Decompressor,
 };
 use crate::prelude::*;

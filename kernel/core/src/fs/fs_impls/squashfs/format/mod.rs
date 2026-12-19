@@ -19,9 +19,8 @@
 //! | `dir` | Directory headers, directory entries, and directory index entries |
 //! | `fragment` | The fragment entry |
 //! | `inode` | The inode reference, the record header, and the inode record bodies |
-//! | `metadata_ref` | The position of a byte inside a metadata stream |
+//! | `metadata_ref` | The position inside a metadata stream and the packed table reference |
 //! | `superblock` | The 96-byte superblock and the geometry it states |
-//! | `table_ref` | The eight-byte reference, decoded and built from its parts |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
 
 // The image is little endian, and a `Pod` record's bytes are its fields, so the host's
@@ -35,5 +34,4 @@ pub(super) mod fragment;
 pub(super) mod inode;
 pub(super) mod metadata_ref;
 pub(super) mod superblock;
-pub(super) mod table_ref;
 pub(super) mod xattr;

@@ -12,12 +12,6 @@
 //! unpin without taking the cache lock; reclamation sweeps up to two CLOCK revolutions and
 //! drops evicted values after releasing the lock.
 
-use alloc::{
-    collections::{BTreeMap, VecDeque},
-    sync::Arc,
-    vec::Vec,
-};
-
 use ostd::sync::WaitQueue;
 
 use crate::prelude::*;
