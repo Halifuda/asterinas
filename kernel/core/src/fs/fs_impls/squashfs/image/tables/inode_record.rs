@@ -37,6 +37,222 @@ const S_IFMT: u16 = 0o170_000;
 /// The shift that turns a byte count down to whole sectors.
 pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
 
+/// A decoded inode record: the header and the body its type word selects.
+///
+/// The variable-length parts the body points at, such as a block list or a symlink target,
+/// are not read here; the record keeps only the positions where they start.
+#[derive(Clone)]
+pub(in squashfs) struct InodeRecord {
+    header: InodeHeader,
+    body: InodeBody,
+}
+
+impl InodeRecord {
+    /// Reads the header and the body that its type word selects, without reading any
+    /// variable-length part.
+    ///
+    /// The type word must name a known kind and the inode number must be non-zero; the mode
+    /// must not restate the type, and both id indexes must fit the id table.
+    /// An extended file must not state a negative size, and a symlink target must fit one page.
+    /// Each failure names the field it rejects; a truncated header or body fails at the read.
+    pub(in squashfs) fn read(
+        reader: &mut MetadataReader<'_>,
+        super_block: &SuperBlock,
+    ) -> Result<Self> {
+        let header: InodeHeader = reader.read_val()?;
+
+        let kind = InodeKind::from_inode_type(header.inode_type())
+            .ok_or_else(|| errno!(EINVAL, "the inode type is unknown"))?;
+        if header.inode_number() == 0 {
+            return Err(errno!(EINVAL, "the inode number is zero"));
+        }
+        if header.mode() & S_IFMT != 0 {
+            return Err(errno!(EIO, "the mode restates the inode type"));
+        }
+        if header.uid_index() >= super_block.no_ids() || header.gid_index() >= super_block.no_ids()
+        {
+            return Err(errno!(EINVAL, "an id index is past the id table's count"));
+        }
+
+        let body = match kind {
+            InodeKind::File => {
+                let reg_inode = reader.read_val()?;
+                InodeBody::File {
+                    reg_inode,
+                    block_list_position: reader.position(),
+                }
+            }
+            InodeKind::Dir => {
+                let dir_inode = reader.read_val()?;
+                InodeBody::Dir { dir_inode }
+            }
+            InodeKind::ExtendedFile => {
+                let lreg_inode: LRegInode = reader.read_val()?;
+                // The image states the length unsigned; the high bit states a negative one.
+                if lreg_inode.file_size() > i64::MAX as u64 {
+                    return Err(errno!(EINVAL, "the file size is negative"));
+                }
+                InodeBody::ExtendedFile {
+                    lreg_inode,
+                    block_list_position: reader.position(),
+                }
+            }
+            InodeKind::ExtendedDir => {
+                let ldir_inode = reader.read_val()?;
+                InodeBody::ExtendedDir {
+                    ldir_inode,
+                    index_position: reader.position(),
+                }
+            }
+            InodeKind::Symlink | InodeKind::ExtendedSymlink => {
+                let inode: SymlinkInode = reader.read_val()?;
+                if inode.symlink_size() as usize > PAGE_SIZE {
+                    return Err(errno!(EINVAL, "the symlink target is longer than a page"));
+                }
+                let target_position = reader.position();
+                if kind == InodeKind::ExtendedSymlink {
+                    InodeBody::ExtendedSymlink {
+                        inode,
+                        target_position,
+                    }
+                } else {
+                    InodeBody::Symlink {
+                        inode,
+                        target_position,
+                    }
+                }
+            }
+            InodeKind::BlockDevice | InodeKind::CharDevice => {
+                let inode = reader.read_val()?;
+                InodeBody::Device { inode }
+            }
+            InodeKind::ExtendedBlockDevice | InodeKind::ExtendedCharDevice => {
+                let inode = reader.read_val()?;
+                InodeBody::ExtendedDevice { inode }
+            }
+            InodeKind::Fifo | InodeKind::Socket => {
+                let inode = reader.read_val()?;
+                InodeBody::Ipc { inode }
+            }
+            InodeKind::ExtendedFifo | InodeKind::ExtendedSocket => {
+                let inode = reader.read_val()?;
+                InodeBody::ExtendedIpc { inode }
+            }
+        };
+
+        Ok(Self { header, body })
+    }
+
+    pub(in squashfs) fn header(&self) -> &InodeHeader {
+        &self.header
+    }
+
+    pub(in squashfs) fn body(&self) -> &InodeBody {
+        &self.body
+    }
+
+    pub(in squashfs) fn file(&self) -> FileBody<'_> {
+        match &self.body {
+            InodeBody::File {
+                reg_inode,
+                block_list_position,
+            } => FileBody::Basic {
+                inode: reg_inode,
+                block_list_position: *block_list_position,
+            },
+            InodeBody::ExtendedFile {
+                lreg_inode,
+                block_list_position,
+            } => FileBody::Extended {
+                inode: lreg_inode,
+                block_list_position: *block_list_position,
+            },
+            _ => panic!("file() called on a {:?} inode", self.kind()),
+        }
+    }
+
+    /// Returns the directory body of a directory inode.
+    pub(in squashfs) fn dir(&self) -> DirBody<'_> {
+        match &self.body {
+            InodeBody::Dir { dir_inode } => DirBody::Basic { inode: dir_inode },
+            InodeBody::ExtendedDir {
+                ldir_inode,
+                index_position,
+            } => DirBody::Extended {
+                inode: ldir_inode,
+                index_position: *index_position,
+            },
+            _ => panic!("dir() called on a {:?} inode", self.kind()),
+        }
+    }
+
+    /// Reads the symbolic link's target bytes from the image.
+    pub(in squashfs) fn symlink_target(&self, context: ReadContext<'_>) -> Result<Vec<u8>> {
+        let (inode, target_position) = self.symlink();
+        let mut reader = MetadataReader::new(context, target_position);
+        let mut target = vec![0u8; inode.symlink_size() as usize];
+        reader.read_exact(&mut target)?;
+
+        Ok(target)
+    }
+
+    /// Returns the inode's xattr index, or `None` when the inode states none.
+    ///
+    /// A stated `NO_XATTR_INDEX` is the image's no-attribute marker and becomes `None`.
+    /// A basic body states no index; an extended body states one in its fixed part,
+    /// except an extended symbolic link, whose index follows the target bytes and so
+    /// is read after skipping the target length.
+    pub(in squashfs) fn xattr_index(&self, context: ReadContext<'_>) -> Result<Option<u32>> {
+        let index = match &self.body {
+            InodeBody::File { .. }
+            | InodeBody::Dir { .. }
+            | InodeBody::Symlink { .. }
+            | InodeBody::Device { .. }
+            | InodeBody::Ipc { .. } => None,
+            InodeBody::ExtendedFile { lreg_inode, .. } => Some(lreg_inode.xattr_index()),
+            InodeBody::ExtendedDir { ldir_inode, .. } => Some(ldir_inode.xattr_index()),
+            InodeBody::ExtendedDevice { inode } => Some(inode.xattr_index()),
+            InodeBody::ExtendedIpc { inode } => Some(inode.xattr_index()),
+            InodeBody::ExtendedSymlink {
+                inode,
+                target_position,
+            } => {
+                let mut reader = MetadataReader::new(context, *target_position);
+                reader.skip(inode.symlink_size() as usize)?;
+                let mut index_bytes = [0u8; size_of::<u32>()];
+                reader.read_exact(&mut index_bytes)?;
+                Some(u32::from_le_bytes(index_bytes))
+            }
+        };
+
+        Ok(index.filter(|index| *index != NO_XATTR_INDEX))
+    }
+
+    pub(in squashfs) fn kind(&self) -> InodeKind {
+        InodeKind::from_inode_type(self.header.inode_type())
+            .expect("the type word was checked when the record was read")
+    }
+
+    pub(in squashfs) fn inode_number(&self) -> u64 {
+        u64::from(self.header.inode_number())
+    }
+
+    /// Returns a symbolic link's body and the position of its first target byte.
+    fn symlink(&self) -> (&SymlinkInode, MetadataRef) {
+        match &self.body {
+            InodeBody::Symlink {
+                inode,
+                target_position,
+            }
+            | InodeBody::ExtendedSymlink {
+                inode,
+                target_position,
+            } => (inode, *target_position),
+            _ => panic!("symlink() called on a {:?} inode", self.kind()),
+        }
+    }
+}
+
 /// An inode's decoded body, with the position where its variable-length part starts.
 ///
 /// This is the persistent form the record keeps. [`FileBody`] and [`DirBody`] are borrowed
@@ -97,17 +313,6 @@ pub(in squashfs) enum FileBody<'a> {
         inode: &'a LRegInode,
         block_list_position: MetadataRef,
     },
-}
-
-/// Counts the sectors an extended file's data occupies.
-///
-/// The arithmetic wraps, so a malformed sparse count above the file size cannot panic; the
-/// result is only a wrong figure.
-fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
-    (file_size
-        .wrapping_sub(sparse)
-        .wrapping_add(SECTOR_SIZE as u64 - 1)
-        >> SECTOR_SHIFT) as usize
 }
 
 impl FileBody<'_> {
@@ -329,218 +534,13 @@ impl<'a> DirBody<'a> {
     }
 }
 
-/// A decoded inode record: the header and the body its type word selects.
+/// Counts the sectors an extended file's data occupies.
 ///
-/// The variable-length parts the body points at, such as a block list or a symlink target,
-/// are not read here; the record keeps only the positions where they start.
-#[derive(Clone)]
-pub(in squashfs) struct InodeRecord {
-    header: InodeHeader,
-    body: InodeBody,
-}
-
-impl InodeRecord {
-    /// Reads the header and the body that its type word selects, without reading any
-    /// variable-length part.
-    ///
-    /// The type word must name a known kind and the inode number must be non-zero; the mode
-    /// must not restate the type, and both id indexes must fit the id table.
-    /// An extended file must not state a negative size, and a symlink target must fit one page.
-    /// Each failure names the field it rejects; a truncated header or body fails at the read.
-    pub(in squashfs) fn read(
-        reader: &mut MetadataReader<'_>,
-        super_block: &SuperBlock,
-    ) -> Result<Self> {
-        let header: InodeHeader = reader.read_val()?;
-
-        let kind = InodeKind::from_inode_type(header.inode_type())
-            .ok_or_else(|| errno!(EINVAL, "the inode type is unknown"))?;
-        if header.inode_number() == 0 {
-            return Err(errno!(EINVAL, "the inode number is zero"));
-        }
-        if header.mode() & S_IFMT != 0 {
-            return Err(errno!(EIO, "the mode restates the inode type"));
-        }
-        if header.uid_index() >= super_block.no_ids() || header.gid_index() >= super_block.no_ids()
-        {
-            return Err(errno!(EINVAL, "an id index is past the id table's count"));
-        }
-
-        let body = match kind {
-            InodeKind::File => {
-                let reg_inode = reader.read_val()?;
-                InodeBody::File {
-                    reg_inode,
-                    block_list_position: reader.position(),
-                }
-            }
-            InodeKind::Dir => {
-                let dir_inode = reader.read_val()?;
-                InodeBody::Dir { dir_inode }
-            }
-            InodeKind::ExtendedFile => {
-                let lreg_inode: LRegInode = reader.read_val()?;
-                // The image states the length unsigned; the high bit states a negative one.
-                if lreg_inode.file_size() > i64::MAX as u64 {
-                    return Err(errno!(EINVAL, "the file size is negative"));
-                }
-                InodeBody::ExtendedFile {
-                    lreg_inode,
-                    block_list_position: reader.position(),
-                }
-            }
-            InodeKind::ExtendedDir => {
-                let ldir_inode = reader.read_val()?;
-                InodeBody::ExtendedDir {
-                    ldir_inode,
-                    index_position: reader.position(),
-                }
-            }
-            InodeKind::Symlink | InodeKind::ExtendedSymlink => {
-                let inode: SymlinkInode = reader.read_val()?;
-                if inode.symlink_size() as usize > PAGE_SIZE {
-                    return Err(errno!(EINVAL, "the symlink target is longer than a page"));
-                }
-                let target_position = reader.position();
-                if kind == InodeKind::ExtendedSymlink {
-                    InodeBody::ExtendedSymlink {
-                        inode,
-                        target_position,
-                    }
-                } else {
-                    InodeBody::Symlink {
-                        inode,
-                        target_position,
-                    }
-                }
-            }
-            InodeKind::BlockDevice | InodeKind::CharDevice => {
-                let inode = reader.read_val()?;
-                InodeBody::Device { inode }
-            }
-            InodeKind::ExtendedBlockDevice | InodeKind::ExtendedCharDevice => {
-                let inode = reader.read_val()?;
-                InodeBody::ExtendedDevice { inode }
-            }
-            InodeKind::Fifo | InodeKind::Socket => {
-                let inode = reader.read_val()?;
-                InodeBody::Ipc { inode }
-            }
-            InodeKind::ExtendedFifo | InodeKind::ExtendedSocket => {
-                let inode = reader.read_val()?;
-                InodeBody::ExtendedIpc { inode }
-            }
-        };
-
-        Ok(Self { header, body })
-    }
-
-    pub(in squashfs) fn header(&self) -> &InodeHeader {
-        &self.header
-    }
-
-    pub(in squashfs) fn body(&self) -> &InodeBody {
-        &self.body
-    }
-
-    pub(in squashfs) fn file(&self) -> FileBody<'_> {
-        match &self.body {
-            InodeBody::File {
-                reg_inode,
-                block_list_position,
-            } => FileBody::Basic {
-                inode: reg_inode,
-                block_list_position: *block_list_position,
-            },
-            InodeBody::ExtendedFile {
-                lreg_inode,
-                block_list_position,
-            } => FileBody::Extended {
-                inode: lreg_inode,
-                block_list_position: *block_list_position,
-            },
-            _ => panic!("file() called on a {:?} inode", self.kind()),
-        }
-    }
-
-    /// Returns the directory body of a directory inode.
-    pub(in squashfs) fn dir(&self) -> DirBody<'_> {
-        match &self.body {
-            InodeBody::Dir { dir_inode } => DirBody::Basic { inode: dir_inode },
-            InodeBody::ExtendedDir {
-                ldir_inode,
-                index_position,
-            } => DirBody::Extended {
-                inode: ldir_inode,
-                index_position: *index_position,
-            },
-            _ => panic!("dir() called on a {:?} inode", self.kind()),
-        }
-    }
-
-    /// Returns a symbolic link's body and the position of its first target byte.
-    fn symlink(&self) -> (&SymlinkInode, MetadataRef) {
-        match &self.body {
-            InodeBody::Symlink {
-                inode,
-                target_position,
-            }
-            | InodeBody::ExtendedSymlink {
-                inode,
-                target_position,
-            } => (inode, *target_position),
-            _ => panic!("symlink() called on a {:?} inode", self.kind()),
-        }
-    }
-
-    /// Reads the symbolic link's target bytes from the image.
-    pub(in squashfs) fn symlink_target(&self, context: ReadContext<'_>) -> Result<Vec<u8>> {
-        let (inode, target_position) = self.symlink();
-        let mut reader = MetadataReader::new(context, target_position);
-        let mut target = vec![0u8; inode.symlink_size() as usize];
-        reader.read_exact(&mut target)?;
-
-        Ok(target)
-    }
-
-    /// Returns the inode's xattr index, or `None` when the inode states none.
-    ///
-    /// A stated `NO_XATTR_INDEX` is the image's no-attribute marker and becomes `None`.
-    /// A basic body states no index; an extended body states one in its fixed part,
-    /// except an extended symbolic link, whose index follows the target bytes and so
-    /// is read after skipping the target length.
-    pub(in squashfs) fn xattr_index(&self, context: ReadContext<'_>) -> Result<Option<u32>> {
-        let index = match &self.body {
-            InodeBody::File { .. }
-            | InodeBody::Dir { .. }
-            | InodeBody::Symlink { .. }
-            | InodeBody::Device { .. }
-            | InodeBody::Ipc { .. } => None,
-            InodeBody::ExtendedFile { lreg_inode, .. } => Some(lreg_inode.xattr_index()),
-            InodeBody::ExtendedDir { ldir_inode, .. } => Some(ldir_inode.xattr_index()),
-            InodeBody::ExtendedDevice { inode } => Some(inode.xattr_index()),
-            InodeBody::ExtendedIpc { inode } => Some(inode.xattr_index()),
-            InodeBody::ExtendedSymlink {
-                inode,
-                target_position,
-            } => {
-                let mut reader = MetadataReader::new(context, *target_position);
-                reader.skip(inode.symlink_size() as usize)?;
-                let mut index_bytes = [0u8; size_of::<u32>()];
-                reader.read_exact(&mut index_bytes)?;
-                Some(u32::from_le_bytes(index_bytes))
-            }
-        };
-
-        Ok(index.filter(|index| *index != NO_XATTR_INDEX))
-    }
-
-    pub(in squashfs) fn kind(&self) -> InodeKind {
-        InodeKind::from_inode_type(self.header.inode_type())
-            .expect("the type word was checked when the record was read")
-    }
-
-    pub(in squashfs) fn inode_number(&self) -> u64 {
-        u64::from(self.header.inode_number())
-    }
+/// The arithmetic wraps, so a malformed sparse count above the file size cannot panic; the
+/// result is only a wrong figure.
+fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
+    (file_size
+        .wrapping_sub(sparse)
+        .wrapping_add(SECTOR_SIZE as u64 - 1)
+        >> SECTOR_SHIFT) as usize
 }

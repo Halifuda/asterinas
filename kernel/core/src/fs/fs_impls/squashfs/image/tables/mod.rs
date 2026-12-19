@@ -2,6 +2,19 @@
 
 //! The five tables of the format and the reader that walks each: the inode, directory,
 //! fragment, id, and xattr tables.
+//!
+//! Shared helpers here decode the 8-byte block-position index used by the fragment, id, and
+//! xattr tables and validate the monotonic block layout of the id and xattr tables.
+//!
+//! # Module map
+//!
+//! | Submodule | Responsibility |
+//! |---|---|
+//! | [`dir`] | Directory entries, directory index seek, and directory stream reads |
+//! | [`fragment`] | The fragment table and fragment block lookup |
+//! | [`id`] | The id table mapping owner and group indexes to uid and gid |
+//! | [`inode_record`] | Reading and validating inode headers and bodies |
+//! | [`xattr`] | The xattr id table and attribute group listing and lookup |
 
 use alloc::vec;
 

@@ -27,7 +27,7 @@ use super::{
 use crate::prelude::*;
 
 /// The compression id of the gzip codec.
-pub(super) const GZIP_COMPRESSION_ID: u16 = 1;
+const GZIP_COMPRESSION_ID: u16 = 1;
 
 /// The compression id of the LZ4 codec.
 const LZ4_COMPRESSION_ID: u16 = 5;

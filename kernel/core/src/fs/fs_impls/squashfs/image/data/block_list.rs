@@ -47,14 +47,6 @@ pub(in squashfs) enum DataBlockKind {
 }
 
 impl DataBlockDescriptor {
-    pub(super) fn data_block_start(&self) -> ImageOffset {
-        self.data_block_start
-    }
-
-    pub(super) fn stored_len(&self) -> usize {
-        self.stored_len
-    }
-
     pub(in squashfs) fn expected_len(&self) -> usize {
         self.expected_len
     }
@@ -140,6 +132,14 @@ impl DataBlockDescriptor {
         context
             .image()
             .read_into(self.data_block_start + offset_in_block as u64, writer)
+    }
+
+    fn data_block_start(&self) -> ImageOffset {
+        self.data_block_start
+    }
+
+    fn stored_len(&self) -> usize {
+        self.stored_len
     }
 }
 

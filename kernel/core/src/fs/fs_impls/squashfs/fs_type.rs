@@ -17,10 +17,10 @@ use crate::{
 pub(super) const SQUASHFS_NAME: &str = "squashfs";
 
 /// The filesystem type that creates a Squashfs instance from a block device.
-pub(super) struct SquashfsType;
+struct SquashfsType;
 
 /// The registered instance of the Squashfs filesystem type.
-pub(super) static SQUASHFS_TYPE: SquashfsType = SquashfsType;
+static SQUASHFS_TYPE: SquashfsType = SquashfsType;
 
 impl FsType for SquashfsType {
     type Key = ();

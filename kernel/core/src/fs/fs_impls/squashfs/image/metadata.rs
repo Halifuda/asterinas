@@ -9,12 +9,8 @@
 //! The image is read-only, so a decoded block never changes; the cache holds at most eight
 //! of them once a burst of concurrent fills has been trimmed back.
 //!
-//! Concurrent misses for one position share a single fill:
-//! one caller reads and decompresses the block while the others wait on that fill's queue,
-//! and every waiter wakes when the fill publishes or is abandoned.
-//! A failed fill is not cached or shared, so its waiters retry;
-//! a published block can still be reclaimed before a waiter resumes,
-//! so a key is decoded at most once per fill generation, not once for the mount's lifetime.
+//! [`MetadataCache`] wraps [`SingleFlightClockCache`], sharing its single-flight fill
+//! coordination, failure retry, and CLOCK reclamation semantics.
 //!
 //! # The reader
 //!
@@ -67,73 +63,6 @@ impl MetadataCache {
         self.cache.get_or_fill(block_position, || {
             MetadataBlock::load(image, block_position, decompressor)
         })
-    }
-}
-
-struct MetadataBlock {
-    block_position: ImageOffset,
-    decoded_bytes: Vec<u8>,
-    /// The image position where the next metadata block starts.
-    ///
-    /// The stored length is not part of the decoded block, so this position cannot be
-    /// recovered after decompression and is recorded instead.
-    next_block_position: ImageOffset,
-}
-
-impl MetadataBlock {
-    /// Reads and decodes the metadata block at `block_position`.
-    ///
-    /// The constructor receives neither the cache nor a read context,
-    /// so a fill cannot reenter metadata reads or the VFS while it reads and decompresses.
-    fn load(
-        image: &Image,
-        block_position: ImageOffset,
-        decompressor: &Decompressor,
-    ) -> Result<MetadataBlock> {
-        let mut header_bytes = [0u8; MetadataBlockHeader::SIZE];
-        image.read_exact_at(block_position, &mut header_bytes)?;
-        let header = MetadataBlockHeader::decode(&header_bytes)
-            .ok_or_else(|| errno!(EIO, "the metadata block header is invalid"))?;
-
-        // The payload follows the 2-byte header with no padding in between.
-        let payload_position = block_position + MetadataBlockHeader::SIZE as u64;
-        let mut stored = vec![0u8; header.stored_len()];
-        image.read_exact_at(payload_position, &mut stored)?;
-
-        let decoded_bytes = if header.is_uncompressed() {
-            stored
-        } else {
-            let mut decoded = vec![0u8; METADATA_BLOCK_SIZE];
-            let len = decompressor.decompress(&stored, &mut decoded)?;
-            decoded.truncate(len);
-            decoded
-        };
-
-        // Both reads above succeeded, so this sum stays within the image's stored bytes.
-        let next_block_position = payload_position + header.stored_len() as u64;
-
-        Ok(MetadataBlock {
-            block_position,
-            decoded_bytes,
-            next_block_position,
-        })
-    }
-
-    fn block_position(&self) -> ImageOffset {
-        self.block_position
-    }
-
-    fn decoded_bytes(&self) -> &[u8] {
-        &self.decoded_bytes
-    }
-
-    fn contains_offset(&self, in_block_offset: usize) -> bool {
-        in_block_offset < self.decoded_bytes.len()
-    }
-
-    /// Returns the image position where the next metadata block starts.
-    fn next_block_position(&self) -> ImageOffset {
-        self.next_block_position
     }
 }
 
@@ -243,5 +172,72 @@ impl<'a> MetadataReader<'a> {
         }
 
         Ok(())
+    }
+}
+
+struct MetadataBlock {
+    block_position: ImageOffset,
+    decoded_bytes: Vec<u8>,
+    /// The image position where the next metadata block starts.
+    ///
+    /// The stored length is not part of the decoded block, so this position cannot be
+    /// recovered after decompression and is recorded instead.
+    next_block_position: ImageOffset,
+}
+
+impl MetadataBlock {
+    /// Reads and decodes the metadata block at `block_position`.
+    ///
+    /// The constructor receives neither the cache nor a read context,
+    /// so a fill cannot reenter metadata reads or the VFS while it reads and decompresses.
+    fn load(
+        image: &Image,
+        block_position: ImageOffset,
+        decompressor: &Decompressor,
+    ) -> Result<MetadataBlock> {
+        let mut header_bytes = [0u8; MetadataBlockHeader::SIZE];
+        image.read_exact_at(block_position, &mut header_bytes)?;
+        let header = MetadataBlockHeader::decode(&header_bytes)
+            .ok_or_else(|| errno!(EIO, "the metadata block header is invalid"))?;
+
+        // The payload follows the 2-byte header with no padding in between.
+        let payload_position = block_position + MetadataBlockHeader::SIZE as u64;
+        let mut stored = vec![0u8; header.stored_len()];
+        image.read_exact_at(payload_position, &mut stored)?;
+
+        let decoded_bytes = if header.is_uncompressed() {
+            stored
+        } else {
+            let mut decoded = vec![0u8; METADATA_BLOCK_SIZE];
+            let len = decompressor.decompress(&stored, &mut decoded)?;
+            decoded.truncate(len);
+            decoded
+        };
+
+        // Both reads above succeeded, so this sum stays within the image's stored bytes.
+        let next_block_position = payload_position + header.stored_len() as u64;
+
+        Ok(MetadataBlock {
+            block_position,
+            decoded_bytes,
+            next_block_position,
+        })
+    }
+
+    fn block_position(&self) -> ImageOffset {
+        self.block_position
+    }
+
+    fn decoded_bytes(&self) -> &[u8] {
+        &self.decoded_bytes
+    }
+
+    fn contains_offset(&self, in_block_offset: usize) -> bool {
+        in_block_offset < self.decoded_bytes.len()
+    }
+
+    /// Returns the image position where the next metadata block starts.
+    fn next_block_position(&self) -> ImageOffset {
+        self.next_block_position
     }
 }

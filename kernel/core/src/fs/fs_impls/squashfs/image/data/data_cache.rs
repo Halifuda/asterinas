@@ -22,49 +22,6 @@ use crate::prelude::*;
 /// Eight entries, the same budget and the same CLOCK scan the metadata cache spends.
 const CACHED_BLOCK_LIMIT: usize = 8;
 
-/// The key of one cached block: its image position and expected decoded length.
-///
-/// `expected_len` is part of the key, so a short fragment entry cannot satisfy an
-/// exact-length request.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct BlockKey {
-    block_position: ImageOffset,
-    expected_len: usize,
-}
-
-impl BlockKey {
-    pub(super) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
-        debug_assert!(expected_len > 0, "every block states a length of its own");
-        Self {
-            block_position,
-            expected_len,
-        }
-    }
-
-    fn block_position(&self) -> ImageOffset {
-        self.block_position
-    }
-
-    fn expected_len(&self) -> usize {
-        self.expected_len
-    }
-}
-
-/// A hold that pins one cached block until it is dropped.
-///
-/// It keeps the cached block's `Arc` alive until dropped, so the cache cannot
-/// evict the entry while it is held.
-pub(in squashfs) struct BlockHold<'a> {
-    decoded_bytes: Arc<Vec<u8>>,
-    _cache: PhantomData<&'a DataCache>,
-}
-
-impl BlockHold<'_> {
-    pub(in squashfs) fn decoded_bytes(&self) -> &[u8] {
-        &self.decoded_bytes
-    }
-}
-
 /// The mount's cache of decoded data and fragment blocks.
 ///
 /// `is_uncompressed` on the fetch methods is the image's stored block flag, not a call
@@ -74,15 +31,6 @@ impl BlockHold<'_> {
 pub(in squashfs) struct DataCache {
     block_size: usize,
     cache: SingleFlightClockCache<BlockKey, Vec<u8>>,
-}
-
-/// The decoded-length rule a block decode or cache hit enforces.
-#[derive(Clone, Copy, Debug)]
-enum ExpectedLength {
-    /// A block decoded to exactly the key's expected length.
-    Exact,
-    /// A block not decoded past the key's expected length.
-    AtMost,
 }
 
 impl DataCache {
@@ -121,7 +69,7 @@ impl DataCache {
     ///
     /// The whole block is read and decompressed, and the entry keeps whatever length it
     /// decoded to; only the decoded-length rule differs from `fetch`.
-    pub(in squashfs) fn fetch_fragment(
+    pub(in super::super) fn fetch_fragment(
         &self,
         image: &Image,
         decompressor: &Decompressor,
@@ -188,6 +136,49 @@ impl DataCache {
     }
 }
 
+/// A hold that pins one cached block until it is dropped.
+///
+/// It keeps the cached block's `Arc` alive until dropped, so the cache cannot
+/// evict the entry while it is held.
+pub(in squashfs) struct BlockHold<'a> {
+    decoded_bytes: Arc<Vec<u8>>,
+    _cache: PhantomData<&'a DataCache>,
+}
+
+impl BlockHold<'_> {
+    pub(in squashfs) fn decoded_bytes(&self) -> &[u8] {
+        &self.decoded_bytes
+    }
+}
+
+/// The key of one cached block: its image position and expected decoded length.
+///
+/// `expected_len` is part of the key, so a short fragment entry cannot satisfy an
+/// exact-length request.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct BlockKey {
+    block_position: ImageOffset,
+    expected_len: usize,
+}
+
+impl BlockKey {
+    pub(super) fn new(block_position: ImageOffset, expected_len: usize) -> Self {
+        debug_assert!(expected_len > 0, "every block states a length of its own");
+        Self {
+            block_position,
+            expected_len,
+        }
+    }
+
+    fn block_position(&self) -> ImageOffset {
+        self.block_position
+    }
+
+    fn expected_len(&self) -> usize {
+        self.expected_len
+    }
+}
+
 /// Validates that an uncompressed block matches its expected length and image bounds.
 pub(super) fn validate_uncompressed_exact(
     image: &Image,
@@ -220,6 +211,15 @@ pub(super) fn read_compressed_exact(
         false,
         ExpectedLength::Exact,
     )
+}
+
+/// The decoded-length rule a block decode or cache hit enforces.
+#[derive(Clone, Copy, Debug)]
+enum ExpectedLength {
+    /// A block decoded to exactly the key's expected length.
+    Exact,
+    /// A block not decoded past the key's expected length.
+    AtMost,
 }
 
 /// Reads and decodes one stored block outside the cache lock.

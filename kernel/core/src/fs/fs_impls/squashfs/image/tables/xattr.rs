@@ -198,6 +198,12 @@ pub(in squashfs) struct XattrGroup {
 }
 
 impl XattrGroup {
+    /// Returns the stored byte length of the group's records, which counts toward the inode's
+    /// allocated sectors.
+    pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
+        self.stored_xattr_len
+    }
+
     fn entry_list_position(&self) -> MetadataRef {
         self.entry_list_position
     }
@@ -210,32 +216,6 @@ impl XattrGroup {
     fn entry_count(&self) -> u32 {
         self.entry_count
     }
-
-    /// Returns the stored byte length of the group's records, which counts toward the inode's
-    /// allocated sectors.
-    pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
-        self.stored_xattr_len
-    }
-}
-
-/// Copies `len` stored bytes from `reader` into `writer` in `STORED_COPY_CHUNK`-byte chunks.
-///
-/// A value length is 32 bits and may reach 4 GiB, so it never sizes an allocation; a name
-/// length is 16 bits and bounded by the entry header, so it may.
-fn copy_stored_bytes(
-    reader: &mut MetadataReader<'_>,
-    writer: &mut VmWriter<'_>,
-    len: usize,
-) -> Result<()> {
-    let mut chunk = [0u8; STORED_COPY_CHUNK];
-    let mut remaining = len;
-    while remaining > 0 {
-        let take = remaining.min(STORED_COPY_CHUNK);
-        reader.read_exact(&mut chunk[..take])?;
-        writer.write_fallible(&mut VmReader::from(&chunk[..take]))?;
-        remaining -= take;
-    }
-    Ok(())
 }
 
 /// The namespace decision a listing applies: which prefixes it makes visible.
@@ -385,4 +365,24 @@ impl<'a> XattrGroupReader<'a> {
     fn next_value_header(reader: &mut MetadataReader<'_>) -> Result<XattrValueHeader> {
         reader.read_val()
     }
+}
+
+/// Copies `len` stored bytes from `reader` into `writer` in `STORED_COPY_CHUNK`-byte chunks.
+///
+/// A value length is 32 bits and may reach 4 GiB, so it never sizes an allocation; a name
+/// length is 16 bits and bounded by the entry header, so it may.
+fn copy_stored_bytes(
+    reader: &mut MetadataReader<'_>,
+    writer: &mut VmWriter<'_>,
+    len: usize,
+) -> Result<()> {
+    let mut chunk = [0u8; STORED_COPY_CHUNK];
+    let mut remaining = len;
+    while remaining > 0 {
+        let take = remaining.min(STORED_COPY_CHUNK);
+        reader.read_exact(&mut chunk[..take])?;
+        writer.write_fallible(&mut VmReader::from(&chunk[..take]))?;
+        remaining -= take;
+    }
+    Ok(())
 }

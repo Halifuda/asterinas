@@ -123,39 +123,6 @@ impl Squashfs {
         )
     }
 
-    /// Reads an inode record and checks the tables its fields refer to, taking those tables
-    /// as arguments so a mount can use it before the mount value exists.
-    fn read_checked_record_from(
-        context: ReadContext<'_>,
-        fragments: &FragmentTable,
-        ids: &IdTable,
-        reference: InodeRef,
-    ) -> Result<InodeRecord> {
-        let position = reference
-            .to_metadata_ref(context.image().super_block().inode_table_start())
-            .ok_or_else(|| errno!(EIO, "the inode reference lies past its metadata block"))?;
-        let mut reader = MetadataReader::new(context, position);
-        let record = InodeRecord::read(&mut reader, context.image().super_block())?;
-        if matches!(record.kind(), InodeKind::File | InodeKind::ExtendedFile) {
-            record.file().validate_fragment(fragments, context)?;
-        }
-        Self::resolve_owner_ids(ids, &record, context)?;
-        Ok(record)
-    }
-
-    /// Reads the ids the record names, so a corrupt id block fails `EIO` here rather than at the
-    /// first owner lookup; an out-of-range index is already `EINVAL` from `InodeRecord::read`.
-    fn resolve_owner_ids(
-        ids: &IdTable,
-        record: &InodeRecord,
-        context: ReadContext<'_>,
-    ) -> Result<()> {
-        let header = record.header();
-        ids.value(header.uid_index(), context)?;
-        ids.value(header.gid_index(), context)?;
-        Ok(())
-    }
-
     /// Returns the id of the device the image was opened on.
     pub(super) fn device_id(&self) -> DeviceId {
         self.device_id
@@ -252,6 +219,39 @@ impl Squashfs {
     /// Reports the mount as read-only.
     pub(super) fn flags_impl(&self) -> FsFlags {
         FsFlags::RDONLY
+    }
+
+    /// Reads an inode record and checks the tables its fields refer to, taking those tables
+    /// as arguments so a mount can use it before the mount value exists.
+    fn read_checked_record_from(
+        context: ReadContext<'_>,
+        fragments: &FragmentTable,
+        ids: &IdTable,
+        reference: InodeRef,
+    ) -> Result<InodeRecord> {
+        let position = reference
+            .to_metadata_ref(context.image().super_block().inode_table_start())
+            .ok_or_else(|| errno!(EIO, "the inode reference lies past its metadata block"))?;
+        let mut reader = MetadataReader::new(context, position);
+        let record = InodeRecord::read(&mut reader, context.image().super_block())?;
+        if matches!(record.kind(), InodeKind::File | InodeKind::ExtendedFile) {
+            record.file().validate_fragment(fragments, context)?;
+        }
+        Self::resolve_owner_ids(ids, &record, context)?;
+        Ok(record)
+    }
+
+    /// Reads the ids the record names, so a corrupt id block fails `EIO` here rather than at the
+    /// first owner lookup; an out-of-range index is already `EINVAL` from `InodeRecord::read`.
+    fn resolve_owner_ids(
+        ids: &IdTable,
+        record: &InodeRecord,
+        context: ReadContext<'_>,
+    ) -> Result<()> {
+        let header = record.header();
+        ids.value(header.uid_index(), context)?;
+        ids.value(header.gid_index(), context)?;
+        Ok(())
     }
 }
 

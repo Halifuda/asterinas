@@ -200,11 +200,6 @@ impl RegInode {
         self.file_size
     }
 
-    /// Returns whether the file keeps its tail in a fragment block.
-    fn has_fragment(&self) -> bool {
-        self.fragment_index() != NO_FRAGMENT_MARKER
-    }
-
     /// Returns the number of data blocks the file's block list holds.
     pub(in squashfs) fn data_block_count(&self, block_size: usize) -> usize {
         data_block_count(u64::from(self.file_size()), self.has_fragment(), block_size)
@@ -216,6 +211,11 @@ impl RegInode {
     /// divides the block size.
     pub(in squashfs) fn last_block_expected_len(&self, block_size: usize) -> usize {
         last_block_expected_len(u64::from(self.file_size()), self.has_fragment(), block_size)
+    }
+
+    /// Returns whether the file keeps its tail in a fragment block.
+    fn has_fragment(&self) -> bool {
+        self.fragment_index() != NO_FRAGMENT_MARKER
     }
 }
 
@@ -294,33 +294,6 @@ impl LRegInode {
 }
 
 const_assert!(size_of::<LRegInode>() == 40);
-
-/// Returns the number of data blocks the block list holds.
-///
-/// A fragment holds the tail, so a fragmented file's count truncates rather than rounds up.
-fn data_block_count(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
-    let file_size = file_size as usize;
-    if has_fragment {
-        file_size / block_size
-    } else {
-        file_size.div_ceil(block_size)
-    }
-}
-
-/// Returns the decoded length of the last data block.
-///
-/// A fragmented file's last listed block is full, and so is an unfragmented one whose
-/// non-zero length divides the block size.
-fn last_block_expected_len(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
-    if has_fragment {
-        return block_size;
-    }
-    let file_size = file_size as usize;
-    match file_size % block_size {
-        0 if file_size != 0 => block_size,
-        remainder => remainder,
-    }
-}
 
 /// The basic directory's body.
 ///
@@ -545,3 +518,30 @@ impl LIpcInode {
 }
 
 const_assert!(size_of::<LIpcInode>() == 8);
+
+/// Returns the number of data blocks the block list holds.
+///
+/// A fragment holds the tail, so a fragmented file's count truncates rather than rounds up.
+fn data_block_count(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
+    let file_size = file_size as usize;
+    if has_fragment {
+        file_size / block_size
+    } else {
+        file_size.div_ceil(block_size)
+    }
+}
+
+/// Returns the decoded length of the last data block.
+///
+/// A fragmented file's last listed block is full, and so is an unfragmented one whose
+/// non-zero length divides the block size.
+fn last_block_expected_len(file_size: u64, has_fragment: bool, block_size: usize) -> usize {
+    if has_fragment {
+        return block_size;
+    }
+    let file_size = file_size as usize;
+    match file_size % block_size {
+        0 if file_size != 0 => block_size,
+        remainder => remainder,
+    }
+}
