@@ -9,60 +9,6 @@
 set -euo pipefail
 export LC_ALL=C
 
-die() {
-	echo "Error: $*" >&2
-	exit 1
-}
-
-usage() {
-	echo "Usage: $0 --mksquashfs <PATH> --out <DIR>" >&2
-	exit 2
-}
-
-mksquashfs_bin=""
-out_dir=""
-
-while [ "$#" -gt 0 ]; do
-	case "$1" in
-	--mksquashfs)
-		[ "$#" -ge 2 ] || usage
-		mksquashfs_bin="$2"
-		shift 2
-		;;
-	--out)
-		[ "$#" -ge 2 ] || usage
-		out_dir="$2"
-		shift 2
-		;;
-	*)
-		usage
-		;;
-	esac
-done
-
-[ -n "$mksquashfs_bin" ] && [ -n "$out_dir" ] || usage
-
-if [ ! -x "$mksquashfs_bin" ]; then
-	die "mksquashfs is not executable: $mksquashfs_bin"
-fi
-command -v python3 >/dev/null || die "python3 is required to set empty xattr user.empty"
-
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-src_root=$(realpath -m "$script_dir/../../..")
-out_real=$(realpath -m "$out_dir")
-
-case "$out_real" in
-"" | "/" | "$src_root" | "$src_root"/* | "$script_dir" | "$script_dir"/*)
-	die "--out must not point inside $src_root or /: $out_real"
-	;;
-esac
-
-mkdir -p "$out_real"
-rm -rf "$out_real/_stage"
-stage="$out_real/_stage"
-mkdir -p "$stage/trees" "$stage/images"
-trap 'rm -rf "$stage"' EXIT
-
 # Cross-file contract with sqfs_test.h: SQFS_EPOCH, these pattern tags
 # (SQFS_TAG_*), and the mk_image table below (mkfs_time SQFS_EPOCH + 1..10,
 # compressor, and block size) must stay synchronized with sqfs_test.h.
@@ -75,46 +21,78 @@ SQFS_TAG_SHARED_C=5
 SQFS_TAG_EXACT128K=6
 SQFS_TAG_MULTI=7
 
-# Write <len> deterministic bytes with unique 16-byte lines "%06d:%08x\n".
-gen_pattern() {
-	local path="$1"
-	local tag="$2"
-	local len="$3"
+mksquashfs_bin=""
+stage=""
 
-	awk -v tag="$tag" -v len="$len" 'BEGIN {
-		pos = 0
-		for (i = 0; pos < len; i++) {
-			line = sprintf("%06d:%08x\n", tag, i)
-			rem = len - pos
-			if (rem >= 16) {
-				printf "%s", line
-			} else {
-				printf "%s", substr(line, 1, rem)
-			}
-			pos += 16
-		}
-	}' >"$path"
-	chmod 0644 "$path"
-}
+main() {
+	local out_dir=""
 
-write_repeat_char() {
-	local count="$1"
-	local ch="$2"
-	if [ "$count" -le 0 ]; then
-		return 0
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+		--mksquashfs)
+			[ "$#" -ge 2 ] || usage
+			mksquashfs_bin="$2"
+			shift 2
+			;;
+		--out)
+			[ "$#" -ge 2 ] || usage
+			out_dir="$2"
+			shift 2
+			;;
+		*)
+			usage
+			;;
+		esac
+	done
+
+	[ -n "$mksquashfs_bin" ] && [ -n "$out_dir" ] || usage
+
+	if [ ! -x "$mksquashfs_bin" ]; then
+		die "mksquashfs is not executable: $mksquashfs_bin"
 	fi
-	dd if=/dev/zero bs="$count" count=1 status=none | tr '\0' "$ch"
-}
+	command -v python3 >/dev/null || die "python3 is required to set empty xattr user.empty"
 
-write_filled_range() {
-	local path="$1"
-	local offset="$2"
-	local len="$3"
-	local ch="$4"
-	[ $((offset % 4096)) -eq 0 ] || die "unaligned offset: $offset"
-	dd if=/dev/zero bs="$len" count=1 status=none |
-		tr '\0' "$ch" |
-		dd of="$path" bs=4096 seek="$((offset / 4096))" conv=notrunc status=none
+	local script_dir src_root out_real
+	script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+	src_root=$(realpath -m "$script_dir/../../..")
+	out_real=$(realpath -m "$out_dir")
+
+	case "$out_real" in
+	"" | "/" | "$src_root" | "$src_root"/* | "$script_dir" | "$script_dir"/*)
+		die "--out must not point inside $src_root or /: $out_real"
+		;;
+	esac
+
+	mkdir -p "$out_real"
+	rm -rf "$out_real/_stage"
+	stage="$out_real/_stage"
+	mkdir -p "$stage/trees" "$stage/images"
+	trap 'rm -rf "$stage"' EXIT
+
+	build_base_tree
+	build_frag_tree
+	build_sparse_trees
+	build_mixed_tree
+	build_large_dir_tree
+
+	# Cross-file contract with sqfs_image_specs in sqfs_test.h: each image uses a
+	# distinct mkfs_time (1700000001..1700000010 = SQFS_EPOCH + 1..10) so setup can
+	# match /dev/vd* devices unambiguously; keep compressor and block size in sync.
+	mk_image base_plain.sqfs      base      $((SQFS_EPOCH + 1))  -comp gzip -b 128K -no-fragments -noI -noD -pf "$stage/trees/base.pseudo"
+	mk_image gzip_frag.sqfs       frag      $((SQFS_EPOCH + 2))  -comp gzip -b 128K
+	mk_image gzip_b4k_sparse.sqfs sparse_4k $((SQFS_EPOCH + 3))  -comp gzip -b 4096 -no-fragments
+	mk_image gzip_mixed.sqfs      mixed     $((SQFS_EPOCH + 4))  -comp gzip -b 4096 -pf "$stage/trees/mixed.pseudo"
+	mk_image gzip_large_dir.sqfs  large_dir $((SQFS_EPOCH + 5))  -comp gzip -b 4096
+	mk_image lz4_frag.sqfs        frag      $((SQFS_EPOCH + 6))  -comp lz4 -b 128K
+	mk_image lz4_hc_frag.sqfs     frag      $((SQFS_EPOCH + 7))  -comp lz4 -Xhc -b 128K
+	mk_image lz4_b4k_sparse.sqfs  sparse_4k $((SQFS_EPOCH + 8))  -comp lz4 -b 4096 -no-fragments
+	mk_image lz4_b1m_sparse.sqfs  sparse_1m $((SQFS_EPOCH + 9))  -comp lz4 -b 1M -no-fragments
+	mk_image lz4_mixed_noix.sqfs  mixed     $((SQFS_EPOCH + 10)) -comp lz4 -b 4096 -noI -noX -pf "$stage/trees/mixed.pseudo"
+
+	"$mksquashfs_bin" -version | sed -n '1p' >"$stage/.stamp"
+	rm -f "$out_real"/*.sqfs "$out_real/.stamp"
+	mv "$stage/images/"*.sqfs "$out_real/"
+	mv "$stage/.stamp" "$out_real/.stamp"
 }
 
 build_base_tree() {
@@ -255,27 +233,56 @@ mk_image() {
 		-pseudo-override -no-progress -exit-on-error "$@" >/dev/null
 }
 
-build_base_tree
-build_frag_tree
-build_sparse_trees
-build_mixed_tree
-build_large_dir_tree
+# Write <len> deterministic bytes with unique 16-byte lines "%06d:%08x\n".
+gen_pattern() {
+	local path="$1"
+	local tag="$2"
+	local len="$3"
 
-# Cross-file contract with sqfs_image_specs in sqfs_test.h: each image uses a
-# distinct mkfs_time (1700000001..1700000010 = SQFS_EPOCH + 1..10) so setup can
-# match /dev/vd* devices unambiguously; keep compressor and block size in sync.
-mk_image base_plain.sqfs      base      $((SQFS_EPOCH + 1))  -comp gzip -b 128K -no-fragments -noI -noD -pf "$stage/trees/base.pseudo"
-mk_image gzip_frag.sqfs       frag      $((SQFS_EPOCH + 2))  -comp gzip -b 128K
-mk_image gzip_b4k_sparse.sqfs sparse_4k $((SQFS_EPOCH + 3))  -comp gzip -b 4096 -no-fragments
-mk_image gzip_mixed.sqfs      mixed     $((SQFS_EPOCH + 4))  -comp gzip -b 4096 -pf "$stage/trees/mixed.pseudo"
-mk_image gzip_large_dir.sqfs  large_dir $((SQFS_EPOCH + 5))  -comp gzip -b 4096
-mk_image lz4_frag.sqfs        frag      $((SQFS_EPOCH + 6))  -comp lz4 -b 128K
-mk_image lz4_hc_frag.sqfs     frag      $((SQFS_EPOCH + 7))  -comp lz4 -Xhc -b 128K
-mk_image lz4_b4k_sparse.sqfs  sparse_4k $((SQFS_EPOCH + 8))  -comp lz4 -b 4096 -no-fragments
-mk_image lz4_b1m_sparse.sqfs  sparse_1m $((SQFS_EPOCH + 9))  -comp lz4 -b 1M -no-fragments
-mk_image lz4_mixed_noix.sqfs  mixed     $((SQFS_EPOCH + 10)) -comp lz4 -b 4096 -noI -noX -pf "$stage/trees/mixed.pseudo"
+	awk -v tag="$tag" -v len="$len" 'BEGIN {
+		pos = 0
+		for (i = 0; pos < len; i++) {
+			line = sprintf("%06d:%08x\n", tag, i)
+			rem = len - pos
+			if (rem >= 16) {
+				printf "%s", line
+			} else {
+				printf "%s", substr(line, 1, rem)
+			}
+			pos += 16
+		}
+	}' >"$path"
+	chmod 0644 "$path"
+}
 
-"$mksquashfs_bin" -version | sed -n '1p' >"$stage/.stamp"
-rm -f "$out_real"/*.sqfs "$out_real/.stamp"
-mv "$stage/images/"*.sqfs "$out_real/"
-mv "$stage/.stamp" "$out_real/.stamp"
+write_repeat_char() {
+	local count="$1"
+	local ch="$2"
+	if [ "$count" -le 0 ]; then
+		return 0
+	fi
+	dd if=/dev/zero bs="$count" count=1 status=none | tr '\0' "$ch"
+}
+
+write_filled_range() {
+	local path="$1"
+	local offset="$2"
+	local len="$3"
+	local ch="$4"
+	[ $((offset % 4096)) -eq 0 ] || die "unaligned offset: $offset"
+	dd if=/dev/zero bs="$len" count=1 status=none |
+		tr '\0' "$ch" |
+		dd of="$path" bs=4096 seek="$((offset / 4096))" conv=notrunc status=none
+}
+
+die() {
+	echo "Error: $*" >&2
+	exit 1
+}
+
+usage() {
+	echo "Usage: $0 --mksquashfs <PATH> --out <DIR>" >&2
+	exit 2
+}
+
+main "$@"

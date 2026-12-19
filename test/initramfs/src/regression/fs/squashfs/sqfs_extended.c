@@ -12,52 +12,6 @@
 
 #include "sqfs_test.h"
 
-#define THREAD_COUNT 8
-#define DIR_ROUNDS 64
-
-/*
- * Squashfs on-disk directory file_size includes 3 bytes for "." and "..",
- * and large_dir entries use a 234-'x' suffix matching gen_images.sh.
- */
-#define SQFS_DIR_SIZE_OFFSET 3
-#define SQFS_LARGE_DIR_THRESHOLD 65536
-#define SQFS_MEDIUM_DIR_MIN 40000
-#define SQFS_LARGE_ENTRY_SUFFIX_LEN 234
-
-static const size_t chunk_sizes[THREAD_COUNT] = {
-	SQFS_BLOCK_SIZE_4K,
-	8192,
-	65536,
-	SQFS_BLOCK_SIZE_128K - 1,
-	SQFS_BLOCK_SIZE_128K,
-	SQFS_BLOCK_SIZE_128K + 1,
-	SQFS_BLOCK_SIZE_1M,
-	2 * SQFS_BLOCK_SIZE_1M,
-};
-
-static const char *const frag_dir_names[] = { ".",
-					      "..",
-					      "t_empty.bin",
-					      "t_exact128k.bin",
-					      "t_multi.bin",
-					      "t_shared_a.txt",
-					      "t_shared_b.txt",
-					      "t_shared_c.txt" };
-
-struct sqfs_reader {
-	const char *path;
-	size_t chunk;
-	pthread_barrier_t *barrier;
-	long long total;
-	int mismatch;
-	int error;
-};
-
-struct sqfs_dir_walker {
-	int error;
-	int consistent;
-};
-
 FN_TEST(lz4_reads)
 {
 	static struct sqfs_dirent entries[512];
@@ -156,6 +110,15 @@ FN_TEST(lz4_reads)
 	TEST_SUCC(sqfs_umount());
 }
 END_TEST()
+
+/*
+ * Squashfs on-disk directory file_size includes 3 bytes for "." and "..",
+ * and large_dir entries use a 234-'x' suffix matching gen_images.sh.
+ */
+#define SQFS_DIR_SIZE_OFFSET 3
+#define SQFS_LARGE_DIR_THRESHOLD 65536
+#define SQFS_MEDIUM_DIR_MIN 40000
+#define SQFS_LARGE_ENTRY_SUFFIX_LEN 234
 
 static int sqfs_build_large_entry_path(char *out, size_t capacity,
 				       const char *dir, unsigned int index)
@@ -340,6 +303,43 @@ FN_TEST(large_dir_and_mmap)
 	TEST_SUCC(sqfs_umount());
 }
 END_TEST()
+
+#define THREAD_COUNT 8
+#define DIR_ROUNDS 64
+
+static const size_t chunk_sizes[THREAD_COUNT] = {
+	SQFS_BLOCK_SIZE_4K,
+	8192,
+	65536,
+	SQFS_BLOCK_SIZE_128K - 1,
+	SQFS_BLOCK_SIZE_128K,
+	SQFS_BLOCK_SIZE_128K + 1,
+	SQFS_BLOCK_SIZE_1M,
+	2 * SQFS_BLOCK_SIZE_1M,
+};
+
+static const char *const frag_dir_names[] = { ".",
+					      "..",
+					      "t_empty.bin",
+					      "t_exact128k.bin",
+					      "t_multi.bin",
+					      "t_shared_a.txt",
+					      "t_shared_b.txt",
+					      "t_shared_c.txt" };
+
+struct sqfs_reader {
+	const char *path;
+	size_t chunk;
+	pthread_barrier_t *barrier;
+	long long total;
+	int mismatch;
+	int error;
+};
+
+struct sqfs_dir_walker {
+	int error;
+	int consistent;
+};
 
 static void *sqfs_reader_thread(void *argument)
 {
