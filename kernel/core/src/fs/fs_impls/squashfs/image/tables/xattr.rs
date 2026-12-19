@@ -261,23 +261,20 @@ impl<'a> XattrGroupReader<'a> {
             let header = Self::next_entry_header(&mut reader)?;
             let name = Self::next_entry_name(&mut reader, &header)?;
 
-            if let Some(prefix) = header.prefix_name().filter(|_| !header.has_reserved_bits()) {
-                let visible = match visibility {
-                    XattrVisibility::User => prefix != XATTR_TRUSTED_PREFIX,
-                    XattrVisibility::Trusted => true,
-                };
-                if visible {
-                    let needed = prefix.len() + name.len() + 1;
-                    if size_query {
-                        total += needed;
-                    } else if needed > writer.avail() {
-                        return Err(errno!(ERANGE, "the xattr list buffer is too small"));
-                    } else {
-                        writer.write_fallible(&mut VmReader::from(prefix.as_bytes()))?;
-                        writer.write_fallible(&mut VmReader::from(name.as_slice()))?;
-                        writer.write_val(&0u8)?;
-                        total += needed;
-                    }
+            if let Some(prefix) = header.prefix_name().filter(|_| !header.has_reserved_bits())
+                && (matches!(visibility, XattrVisibility::Trusted)
+                    || prefix != XATTR_TRUSTED_PREFIX)
+            {
+                let needed = prefix.len() + name.len() + 1;
+                if size_query {
+                    total += needed;
+                } else if needed > writer.avail() {
+                    return Err(errno!(ERANGE, "the xattr list buffer is too small"));
+                } else {
+                    writer.write_fallible(&mut VmReader::from(prefix.as_bytes()))?;
+                    writer.write_fallible(&mut VmReader::from(name.as_slice()))?;
+                    writer.write_val(&0u8)?;
+                    total += needed;
                 }
             }
 
