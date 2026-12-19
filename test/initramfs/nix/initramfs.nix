@@ -46,12 +46,7 @@ stdenvNoCC.mkDerivation {
     ln -sfn usr/lib $out/lib
     ln -sfn usr/lib64 $out/lib64
     ${lib.optionalString (squashfs_tools != null) ''
-      # `all_pkgs` members are not copied by the closure loop below, so install
-      # the package explicitly and expose it through the guest PATH.
-      mkdir -p $out/nix/store
-      cp -r ${squashfs_tools} $out/nix/store/
-      ln -sf ${squashfs_tools}/bin/mksquashfs $out/bin/mksquashfs
-      ln -sf ${squashfs_tools}/bin/unsquashfs $out/bin/unsquashfs
+      cp ${squashfs_tools}/bin/mksquashfs $out/bin/
     ''}
     cp -r ${busybox}/bin/* $out/bin/
     ${lib.optionalString is_evtest_included ''
