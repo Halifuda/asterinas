@@ -60,15 +60,6 @@ struct sqfs_dir_walker {
 
 FN_TEST(lz4_reads)
 {
-	static const struct {
-		const char *path;
-		size_t size;
-		unsigned int tag;
-	} shared[] = {
-		{ "/t_shared_a.txt", 100, SQFS_TAG_SHARED_A },
-		{ "/t_shared_b.txt", 200, SQFS_TAG_SHARED_B },
-		{ "/t_shared_c.txt", 300, SQFS_TAG_SHARED_C },
-	};
 	static struct sqfs_dirent entries[512];
 	struct statfs fs;
 	struct stat status;
@@ -82,19 +73,22 @@ FN_TEST(lz4_reads)
 	TEST_SUCC(sqfs_mount(SQFS_IMG_LZ4_FRAG));
 	TEST_SUCC(statfs(SQFS_MOUNT_POINT, &fs));
 	TEST_RES(fs.f_bsize, _ret == SQFS_BLOCK_SIZE_128K);
-	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), 267144, 1, 522,
-			      0),
+	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), SQFS_MULTI_SIZE,
+			      1, 522, 0),
 		 _ret == 0);
-	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, 267144, SQFS_TAG_MULTI),
+	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, SQFS_MULTI_SIZE,
+				    SQFS_TAG_MULTI),
 		 _ret == 0);
 	TEST_RES(sqfs_check_pattern("/t_multi.bin", 262144, 5000,
 				    SQFS_TAG_MULTI),
 		 _ret == 0);
-	TEST_RES(sqfs_check_eof("/t_multi.bin", 267144), _ret == 0);
-	for (index = 0; index < 3; index++)
-		TEST_RES(sqfs_check_pattern(shared[index].path, 0,
-					    shared[index].size,
-					    shared[index].tag),
+	TEST_RES(sqfs_check_eof("/t_multi.bin", SQFS_MULTI_SIZE), _ret == 0);
+	for (index = 0;
+	     index < sizeof(sqfs_frag_shared) / sizeof(sqfs_frag_shared[0]);
+	     index++)
+		TEST_RES(sqfs_check_pattern(sqfs_frag_shared[index].path, 0,
+					    sqfs_frag_shared[index].size,
+					    sqfs_frag_shared[index].tag),
 			 _ret == 0);
 	TEST_RES(sqfs_stat_is("/t_empty.bin", (S_IFREG | 0644), 0, 1, 0, 0),
 		 _ret == 0);
@@ -105,7 +99,8 @@ FN_TEST(lz4_reads)
 
 	/* High-compression LZ4 (-Xhc) changes only the options word. */
 	TEST_SUCC(sqfs_mount(SQFS_IMG_LZ4_HC_FRAG));
-	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, 267144, SQFS_TAG_MULTI),
+	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, SQFS_MULTI_SIZE,
+				    SQFS_TAG_MULTI),
 		 _ret == 0);
 	TEST_RES(sqfs_check_pattern("/t_shared_c.txt", 0, 300,
 				    SQFS_TAG_SHARED_C),
@@ -455,7 +450,7 @@ FN_TEST(concurrent_reads)
 	for (index = 0; index < THREAD_COUNT; index++) {
 		TEST_RES(readers[index].error, _ret == 0);
 		TEST_RES(readers[index].mismatch, _ret == 0);
-		TEST_RES(readers[index].total, _ret == 267144);
+		TEST_RES(readers[index].total, _ret == SQFS_MULTI_SIZE);
 	}
 
 	memset(&mixed, 0, sizeof(mixed));
@@ -472,7 +467,7 @@ FN_TEST(concurrent_reads)
 	TEST_SUCC(pthread_join(dir_thread, NULL));
 	TEST_RES(mixed.error, _ret == 0);
 	TEST_RES(mixed.mismatch, _ret == 0);
-	TEST_RES(mixed.total, _ret == 267144);
+	TEST_RES(mixed.total, _ret == SQFS_MULTI_SIZE);
 	TEST_RES(walker.error, _ret == 0);
 	TEST_RES(walker.consistent, _ret == 1);
 

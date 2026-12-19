@@ -53,8 +53,7 @@ out_real=$(realpath -m "$out_dir")
 
 case "$out_real" in
 "" | "/" | "$src_root" | "$src_root"/* | "$script_dir" | "$script_dir"/*)
-	echo "Error: --out must not point inside $src_root or /: $out_real" >&2
-	exit 1
+	die "--out must not point inside $src_root or /: $out_real"
 	;;
 esac
 
@@ -101,11 +100,10 @@ gen_pattern() {
 write_repeat_char() {
 	local count="$1"
 	local ch="$2"
-	awk -v n="$count" -v c="$ch" 'BEGIN {
-		s = ""
-		for (i = 0; i < n; i++) s = s c
-		printf "%s", s
-	}'
+	if [ "$count" -le 0 ]; then
+		return 0
+	fi
+	dd if=/dev/zero bs="$count" count=1 status=none | tr '\0' "$ch"
 }
 
 write_filled_range() {
@@ -113,10 +111,7 @@ write_filled_range() {
 	local offset="$2"
 	local len="$3"
 	local ch="$4"
-	[ $((offset % 4096)) -eq 0 ] || {
-		echo "Error: unaligned offset: $offset" >&2
-		exit 1
-	}
+	[ $((offset % 4096)) -eq 0 ] || die "unaligned offset: $offset"
 	dd if=/dev/zero bs="$len" count=1 status=none |
 		tr '\0' "$ch" |
 		dd of="$path" bs=4096 seek="$((offset / 4096))" conv=notrunc status=none

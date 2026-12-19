@@ -9,7 +9,9 @@
 #define _GNU_SOURCE
 
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 
+#include "../../common/capability.h"
 #include "sqfs_test.h"
 
 FN_TEST(mount_and_superblock)
@@ -151,23 +153,16 @@ END_TEST()
 
 FN_TEST(fragment_reads)
 {
-	static const struct {
-		const char *path;
-		size_t size;
-		unsigned int tag;
-	} shared[] = {
-		{ "/t_shared_a.txt", 100, SQFS_TAG_SHARED_A },
-		{ "/t_shared_b.txt", 200, SQFS_TAG_SHARED_B },
-		{ "/t_shared_c.txt", 300, SQFS_TAG_SHARED_C },
-	};
 	size_t index;
 
 	TEST_SUCC(sqfs_mount(SQFS_IMG_GZIP_FRAG));
 
-	for (index = 0; index < 3; index++)
-		TEST_RES(sqfs_check_pattern(shared[index].path, 0,
-					    shared[index].size,
-					    shared[index].tag),
+	for (index = 0;
+	     index < sizeof(sqfs_frag_shared) / sizeof(sqfs_frag_shared[0]);
+	     index++)
+		TEST_RES(sqfs_check_pattern(sqfs_frag_shared[index].path, 0,
+					    sqfs_frag_shared[index].size,
+					    sqfs_frag_shared[index].tag),
 			 _ret == 0);
 
 	TEST_RES(sqfs_stat_is("/t_exact128k.bin", (S_IFREG | 0644),
@@ -177,15 +172,16 @@ FN_TEST(fragment_reads)
 				    SQFS_TAG_EXACT128K),
 		 _ret == 0);
 
-	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), 267144, 1, 522,
-			      0),
+	TEST_RES(sqfs_stat_is("/t_multi.bin", (S_IFREG | 0644), SQFS_MULTI_SIZE,
+			      1, 522, 0),
 		 _ret == 0);
-	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, 267144, SQFS_TAG_MULTI),
+	TEST_RES(sqfs_check_pattern("/t_multi.bin", 0, SQFS_MULTI_SIZE,
+				    SQFS_TAG_MULTI),
 		 _ret == 0);
 	TEST_RES(sqfs_check_pattern("/t_multi.bin", 262144, 5000,
 				    SQFS_TAG_MULTI),
 		 _ret == 0);
-	TEST_RES(sqfs_check_eof("/t_multi.bin", 267144), _ret == 0);
+	TEST_RES(sqfs_check_eof("/t_multi.bin", SQFS_MULTI_SIZE), _ret == 0);
 
 	TEST_SUCC(sqfs_umount());
 }
@@ -296,6 +292,7 @@ FN_TEST(xattrs)
 	size_t index;
 	int entries;
 	int mismatch;
+	pid_t pid;
 
 	TEST_SUCC(sqfs_mount(SQFS_IMG_GZIP_MIXED));
 
@@ -312,14 +309,29 @@ FN_TEST(xattrs)
 		TEST_RES(sqfs_xattr_list_has(list, 72, root_names[index]),
 			 _ret == 1);
 
-	got = TEST_SUCC(sqfs_listxattr_as_nobody("/a.txt", NULL, 0));
-	TEST_RES(got, _ret == 49);
-	got = TEST_SUCC(sqfs_listxattr_as_nobody("/a.txt", list, sizeof(list)));
-	TEST_RES(got, _ret == 49);
-	TEST_RES(memmem(list, 49, "trusted.", 8), _ret == NULL);
-	for (index = 0; index < 4; index++)
-		TEST_RES(sqfs_xattr_list_has(list, 49, root_names[index]),
-			 _ret == 1);
+	pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		drop_capability(CAP_SYS_ADMIN);
+
+		CHECK_WITH(llistxattr(SQFS_MOUNT_POINT "/a.txt", NULL, 0),
+			   _ret == 49);
+		CHECK_WITH(llistxattr(SQFS_MOUNT_POINT "/a.txt", list,
+				      sizeof(list)),
+			   _ret == 49);
+		CHECK_WITH(memmem(list, 49, "trusted.", 8), _ret == NULL);
+		for (index = 0; index < 4; index++)
+			CHECK_WITH(sqfs_xattr_list_has(list, 49,
+						       root_names[index]),
+				   _ret == 1);
+		_exit(EXIT_SUCCESS);
+	}
+	if (pid > 0) {
+		int wstatus;
+
+		TEST_RES(waitpid(pid, &wstatus, 0),
+			 _ret == pid && WIFEXITED(wstatus) &&
+				 WEXITSTATUS(wstatus) == EXIT_SUCCESS);
+	}
 
 	got = TEST_SUCC(lgetxattr(SQFS_MOUNT_POINT "/a.txt", "user.short",
 				  value, sizeof(value)));

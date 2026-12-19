@@ -26,7 +26,6 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -52,10 +51,8 @@
 #define SQFS_EPOCH 1700000000
 #define SQFS_COMP_GZIP 1U
 #define SQFS_COMP_LZ4 5U
-/* uid/gid used to hide the trusted.* namespace from llistxattr. */
-#define SQFS_NOBODY_ID 65534
 
-/* Pattern tags shared with gen_images.sh. */
+/* Pattern tags and file size shared with gen_images.sh. */
 #define SQFS_TAG_F_4K 1U
 #define SQFS_TAG_F_ONEBLOCK 2U
 #define SQFS_TAG_SHARED_A 3U
@@ -63,6 +60,19 @@
 #define SQFS_TAG_SHARED_C 5U
 #define SQFS_TAG_EXACT128K 6U
 #define SQFS_TAG_MULTI 7U
+#define SQFS_MULTI_SIZE 267144
+
+struct sqfs_frag_file {
+	const char *path;
+	size_t size;
+	unsigned int tag;
+};
+
+static const struct sqfs_frag_file sqfs_frag_shared[] = {
+	{ "/t_shared_a.txt", 100, SQFS_TAG_SHARED_A },
+	{ "/t_shared_b.txt", 200, SQFS_TAG_SHARED_B },
+	{ "/t_shared_c.txt", 300, SQFS_TAG_SHARED_C },
+};
 
 enum sqfs_image_id {
 	SQFS_IMG_BASE_PLAIN = 0,
@@ -487,119 +497,6 @@ static inline int sqfs_readdir(const char *relative, struct sqfs_dirent *out,
 	*count = used;
 	errno = 0;
 	return 0;
-}
-
-static inline int sqfs_read_full(int fd, void *buffer, size_t length)
-{
-	size_t used = 0;
-
-	while (used < length) {
-		ssize_t got =
-			read(fd, (unsigned char *)buffer + used, length - used);
-
-		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			return -1;
-		}
-		if (got == 0)
-			return -1;
-		used += (size_t)got;
-	}
-	return 0;
-}
-
-static inline int sqfs_write_full(int fd, const void *buffer, size_t length)
-{
-	size_t used = 0;
-
-	while (used < length) {
-		ssize_t got = write(fd, (const unsigned char *)buffer + used,
-				    length - used);
-
-		if (got < 0) {
-			if (errno == EINTR)
-				continue;
-			return -1;
-		}
-		used += (size_t)got;
-	}
-	return 0;
-}
-
-struct sqfs_xattr_reply {
-	long long result;
-	int error;
-	size_t length;
-};
-
-/*
- * Runs llistxattr as uid/gid SQFS_NOBODY_ID in a child, since only an
- * unprivileged caller hides the trusted.* namespace. size 0 is the size query.
- * Returns the syscall result and leaves errno from the child on failure.
- */
-static inline ssize_t sqfs_listxattr_as_nobody(const char *relative, char *out,
-					       size_t size)
-{
-	char path[SQFS_PATH_LEN];
-	struct sqfs_xattr_reply reply = { 0 };
-	int pipefd[2];
-	pid_t pid;
-	int status;
-
-	if (sqfs_path(path, sizeof(path), relative) != 0)
-		return -1;
-	if (pipe(pipefd) != 0)
-		return -1;
-	pid = fork();
-	if (pid < 0) {
-		close(pipefd[0]);
-		close(pipefd[1]);
-		return -1;
-	}
-	if (pid == 0) {
-		ssize_t got;
-
-		close(pipefd[0]);
-		if (setgid(SQFS_NOBODY_ID) != 0 || setuid(SQFS_NOBODY_ID) != 0)
-			_exit(2);
-		got = llistxattr(path, size == 0 ? NULL : out, size);
-		reply.error = got < 0 ? errno : 0;
-		reply.result = got;
-		reply.length = (size != 0 && got > 0) ? (size_t)got : 0;
-		if (sqfs_write_full(pipefd[1], &reply, sizeof(reply)) != 0 ||
-		    (reply.length != 0 &&
-		     sqfs_write_full(pipefd[1], out, reply.length) != 0))
-			_exit(2);
-		_exit(0);
-	}
-	close(pipefd[1]);
-	if (sqfs_read_full(pipefd[0], &reply, sizeof(reply)) != 0) {
-		close(pipefd[0]);
-		waitpid(pid, &status, 0);
-		return -1;
-	}
-	if (reply.length > size ||
-	    (reply.length != 0 &&
-	     sqfs_read_full(pipefd[0], out, reply.length) != 0)) {
-		close(pipefd[0]);
-		waitpid(pid, &status, 0);
-		errno = EIO;
-		return -1;
-	}
-	close(pipefd[0]);
-	if (waitpid(pid, &status, 0) < 0)
-		return -1;
-	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-		errno = EIO;
-		return -1;
-	}
-	if (reply.error != 0) {
-		errno = reply.error;
-		return -1;
-	}
-	errno = 0;
-	return (ssize_t)reply.result;
 }
 
 static inline int sqfs_xattr_list_has(const char *list, size_t len,
