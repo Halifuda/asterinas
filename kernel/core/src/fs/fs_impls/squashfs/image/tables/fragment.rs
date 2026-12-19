@@ -15,9 +15,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     super::format::{
-        block::METADATA_BLOCK_SIZE,
-        fragment::{FragmentEntry, FragmentIndexEntry},
-        metadata_ref::MetadataRef,
+        block::METADATA_BLOCK_SIZE, fragment::FragmentEntry, metadata_ref::MetadataRef,
         superblock::ImageOffset,
     },
     Image,
@@ -81,17 +79,9 @@ impl FragmentTable {
             ));
         }
 
-        let index_len =
-            usize::try_from(index_len).expect("one index position per metadata block fits usize");
-        let mut bytes = vec![0u8; index_len];
-        image.read_exact_at(fragment_table_start, &mut bytes)?;
-
-        let mut index = Vec::with_capacity(index_len / FRAGMENT_INDEX_ENTRY_SIZE);
-        for entry_bytes in bytes.as_chunks::<FRAGMENT_INDEX_ENTRY_SIZE>().0 {
-            let entry = FragmentIndexEntry::decode(entry_bytes)
-                .expect("a fragment index entry is eight bytes");
-            index.push(entry.block_position());
-        }
+        let block_count = usize::try_from(index_entries)
+            .expect("one index position per metadata block fits usize");
+        let index = super::read_offset_index(image, fragment_table_start, block_count)?;
 
         if let Some(&first) = index.first()
             && first >= fragment_table_start

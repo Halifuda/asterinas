@@ -13,8 +13,6 @@
 
 use ostd::const_assert;
 
-use crate::prelude::FromBytes;
-
 /// The largest number of entries one directory header may name.
 pub(in squashfs) const MAX_ENTRIES_PER_HEADER: u32 = 256;
 
@@ -37,11 +35,6 @@ pub(in squashfs) struct DirHeader {
 }
 
 impl DirHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     /// Returns the entry count.
     pub(in squashfs) fn entry_count(&self) -> u32 {
         self.count_minus_one.saturating_add(1)
@@ -79,11 +72,6 @@ pub(in squashfs) struct DirEntryHeader {
 }
 
 impl DirEntryHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     /// Returns the name's byte count.
     pub(in squashfs) fn name_len(&self) -> usize {
         usize::from(self.name_len_minus_one) + 1
@@ -122,11 +110,6 @@ pub(in squashfs) struct DirIndexEntryHeader {
 }
 
 impl DirIndexEntryHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     /// Returns the byte offset in the directory data that this index names.
     pub(in squashfs) fn index(&self) -> u32 {
         self.index

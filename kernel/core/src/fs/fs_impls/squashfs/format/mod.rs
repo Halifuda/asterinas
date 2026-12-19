@@ -14,7 +14,7 @@
 //! |---|---|
 //! | `block` | The length-and-compression word in front of every stored block |
 //! | `dir` | Directory headers, directory entries, and directory index entries |
-//! | `fragment` | The fragment entry and the index entry that names its metadata block |
+//! | `fragment` | The fragment entry |
 //! | `inode` | The inode reference, the record header, and the inode record bodies |
 //! | `metadata_ref` | The position of a byte inside a metadata stream |
 //! | `superblock` | The 96-byte superblock and the geometry it states |

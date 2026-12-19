@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The fragment entry that describes a fragment block, and the index entry that names it.
+//! The fragment entry that describes a fragment block.
 //!
 //! A regular file's tail, the bytes past its last full data block, lives in a fragment
 //! block: the inode names a fragment index, and the fragment table maps it to a 16-byte
@@ -70,33 +70,6 @@ impl FragmentEntry {
     /// Decodes the size word the record was validated with.
     fn size(&self) -> SizeWord {
         SizeWord::decode(self.size_word).expect("decode checked the fragment's size word")
-    }
-}
-
-/// A reference to one metadata block of the fragment table.
-///
-/// The position is absolute, not table-relative, so reading it here keeps the two
-/// apart.
-#[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct FragmentIndexEntry {
-    /// The absolute image position of the metadata block.
-    block_position: ImageOffset,
-}
-
-impl FragmentIndexEntry {
-    /// Decodes one fragment index entry from its eight image bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != size_of::<ImageOffset>() {
-            return None;
-        }
-        let block_position =
-            u64::from_le_bytes(bytes.try_into().expect("the index entry width is checked"));
-        Some(Self { block_position })
-    }
-
-    /// Returns the metadata block's absolute image position.
-    pub(in squashfs) fn block_position(&self) -> ImageOffset {
-        self.block_position
     }
 }
 

@@ -10,6 +10,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use aster_block::SECTOR_SIZE;
+
 use super::{
     super::{
         super::format::{
@@ -31,9 +33,6 @@ use crate::{prelude::*, vm::page_cache::PageCache};
 /// `S_IFMT`, the mode word's file-type mask: the type word already states the type, so
 /// these bits must be zero.
 const S_IFMT: u16 = 0o170_000;
-
-/// The bytes in one sector of a file's allocated space.
-const SECTOR_SIZE: u64 = 512;
 
 /// The shift that turns a byte count down to whole sectors.
 pub(in squashfs) const SECTOR_SHIFT: u32 = SECTOR_SIZE.trailing_zeros();
@@ -105,7 +104,10 @@ pub(in squashfs) enum FileBody<'a> {
 /// The arithmetic wraps, so a malformed sparse count above the file size cannot panic; the
 /// result is only a wrong figure.
 fn sectors_allocated(file_size: u64, sparse: u64) -> usize {
-    (file_size.wrapping_sub(sparse).wrapping_add(SECTOR_SIZE - 1) >> SECTOR_SHIFT) as usize
+    (file_size
+        .wrapping_sub(sparse)
+        .wrapping_add(SECTOR_SIZE as u64 - 1)
+        >> SECTOR_SHIFT) as usize
 }
 
 impl FileBody<'_> {
@@ -217,9 +219,7 @@ impl FileBody<'_> {
     /// Returns the number of sectors the file's data occupies.
     pub(in squashfs) fn nr_sectors_allocated(&self) -> usize {
         match self {
-            Self::Basic { inode, .. } => {
-                (inode.file_size() as usize).div_ceil(SECTOR_SIZE as usize)
-            }
+            Self::Basic { inode, .. } => (inode.file_size() as usize).div_ceil(SECTOR_SIZE),
             Self::Extended { inode, .. } => sectors_allocated(inode.file_size(), inode.sparse()),
         }
     }
@@ -351,10 +351,7 @@ impl InodeRecord {
         reader: &mut MetadataReader<'_>,
         super_block: &SuperBlock,
     ) -> Result<Self> {
-        let mut header_bytes = [0u8; size_of::<InodeHeader>()];
-        reader.read_exact(&mut header_bytes)?;
-        let header =
-            InodeHeader::decode(&header_bytes).expect("the header buffer is exactly its size");
+        let header: InodeHeader = reader.read_val()?;
 
         let kind = InodeKind::from_inode_type(header.inode_type())
             .ok_or_else(|| errno!(EINVAL, "the inode type is unknown"))?;
@@ -371,27 +368,18 @@ impl InodeRecord {
 
         let body = match kind {
             InodeKind::File => {
-                let mut body_bytes = [0u8; size_of::<RegInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let reg_inode =
-                    RegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let reg_inode = reader.read_val()?;
                 InodeBody::File {
                     reg_inode,
                     block_list_position: reader.position(),
                 }
             }
             InodeKind::Dir => {
-                let mut body_bytes = [0u8; size_of::<DirInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let dir_inode =
-                    DirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let dir_inode = reader.read_val()?;
                 InodeBody::Dir { dir_inode }
             }
             InodeKind::ExtendedFile => {
-                let mut body_bytes = [0u8; size_of::<LRegInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let lreg_inode =
-                    LRegInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let lreg_inode: LRegInode = reader.read_val()?;
                 // The image states the length unsigned; the high bit states a negative one.
                 if lreg_inode.file_size() > i64::MAX as u64 {
                     return Err(errno!(EINVAL, "the file size is negative"));
@@ -402,20 +390,14 @@ impl InodeRecord {
                 }
             }
             InodeKind::ExtendedDir => {
-                let mut body_bytes = [0u8; size_of::<LDirInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let ldir_inode =
-                    LDirInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let ldir_inode = reader.read_val()?;
                 InodeBody::ExtendedDir {
                     ldir_inode,
                     index_position: reader.position(),
                 }
             }
             InodeKind::Symlink | InodeKind::ExtendedSymlink => {
-                let mut body_bytes = [0u8; size_of::<SymlinkInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let inode =
-                    SymlinkInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let inode: SymlinkInode = reader.read_val()?;
                 if inode.symlink_size() as usize > PAGE_SIZE {
                     return Err(errno!(EINVAL, "the symlink target is longer than a page"));
                 }
@@ -433,31 +415,19 @@ impl InodeRecord {
                 }
             }
             InodeKind::BlockDevice | InodeKind::CharDevice => {
-                let mut body_bytes = [0u8; size_of::<DeviceInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let inode =
-                    DeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let inode = reader.read_val()?;
                 InodeBody::Device { inode }
             }
             InodeKind::ExtendedBlockDevice | InodeKind::ExtendedCharDevice => {
-                let mut body_bytes = [0u8; size_of::<LDeviceInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let inode =
-                    LDeviceInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let inode = reader.read_val()?;
                 InodeBody::ExtendedDevice { inode }
             }
             InodeKind::Fifo | InodeKind::Socket => {
-                let mut body_bytes = [0u8; size_of::<IpcInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let inode =
-                    IpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let inode = reader.read_val()?;
                 InodeBody::Ipc { inode }
             }
             InodeKind::ExtendedFifo | InodeKind::ExtendedSocket => {
-                let mut body_bytes = [0u8; size_of::<LIpcInode>()];
-                reader.read_exact(&mut body_bytes)?;
-                let inode =
-                    LIpcInode::decode(&body_bytes).expect("the body buffer is exactly its size");
+                let inode = reader.read_val()?;
                 InodeBody::ExtendedIpc { inode }
             }
         };
@@ -555,8 +525,7 @@ impl InodeRecord {
                 target_position,
             } => {
                 let mut reader = MetadataReader::new(context, *target_position);
-                let mut target = vec![0u8; inode.symlink_size() as usize];
-                reader.read_exact(&mut target)?;
+                reader.skip(inode.symlink_size() as usize)?;
                 let mut index_bytes = [0u8; size_of::<u32>()];
                 reader.read_exact(&mut index_bytes)?;
                 Some(u32::from_le_bytes(index_bytes))

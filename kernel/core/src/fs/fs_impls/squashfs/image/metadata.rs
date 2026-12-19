@@ -394,6 +394,17 @@ impl<'a> MetadataReader<'a> {
         })
     }
 
+    /// Reads a plain `Pod` record from the metadata stream and advances the reader.
+    ///
+    /// Use this only for plain `Pod` records with no extra format invariants; validated
+    /// records such as `SuperBlock`, `FragmentEntry`, and `XattrIdTableHeader` must still
+    /// go through their `decode` constructors.
+    pub(super) fn read_val<T: Pod>(&mut self) -> Result<T> {
+        let mut val = T::new_zeroed();
+        self.read_exact(val.as_mut_bytes())?;
+        Ok(val)
+    }
+
     /// Skips `len` bytes across metadata blocks without copying their payloads.
     pub(super) fn skip(&mut self, len: usize) -> Result<()> {
         self.advance(len, |_| {})

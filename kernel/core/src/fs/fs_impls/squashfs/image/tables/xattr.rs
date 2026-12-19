@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     super::format::{
-        block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
+        block::METADATA_BLOCK_SIZE,
         metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
         xattr::{
@@ -117,47 +117,11 @@ impl XattrIdTable {
             ));
         }
 
-        let mut bytes = vec![0u8; index_len];
-        image.read_exact_at(index_start, &mut bytes)?;
-
-        let mut index = Vec::with_capacity(block_count);
-        for entry in bytes.as_chunks::<XATTR_INDEX_ENTRY_SIZE>().0 {
-            index.push(u64::from_le_bytes(*entry));
-        }
-
-        // Two consecutive id blocks lie at most one stored metadata block apart: a 2-byte
-        // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
-        let mut previous = None;
-        for &position in &index {
-            if position >= table_start {
-                return Err(errno!(
-                    EINVAL,
-                    "an xattr id block starts at or after the xattr id table"
-                ));
-            }
-            if let Some(previous) = previous
-                && (position <= previous
-                    || position - previous > metadata_block_size + MetadataBlockHeader::SIZE as u64)
-            {
-                return Err(errno!(
-                    EINVAL,
-                    "the xattr id block positions are out of order"
-                ));
-            }
-            previous = Some(position);
-        }
+        let index = super::read_offset_index(image, index_start, block_count)?;
+        super::validate_block_index(&index, table_start)?;
         let first_block = *index
             .first()
             .expect("a table with id entries has at least one index position");
-        // The last id block ends within one stored block of the table, by the same bound.
-        if let Some(&last) = index.last()
-            && table_start - last > metadata_block_size + MetadataBlockHeader::SIZE as u64
-        {
-            return Err(errno!(
-                EINVAL,
-                "the last xattr id block is too far from the xattr id table"
-            ));
-        }
         if xattr_table_start >= first_block {
             return Err(errno!(
                 EINVAL,
@@ -198,9 +162,8 @@ impl XattrIdTable {
         let entry_position = MetadataRef::new(block_position, in_block_offset)
             .expect("an id entry offset is below the decoded block");
 
-        let mut reader = MetadataReader::new(context, entry_position);
         let mut entry_bytes = [0u8; size_of::<XattrIdEntry>()];
-        reader.read_exact(&mut entry_bytes)?;
+        MetadataReader::read_at(context, entry_position, &mut entry_bytes)?;
         let entry = XattrIdEntry::decode(&entry_bytes).expect("an id entry is sixteen bytes");
 
         let entry_list_position = entry
@@ -256,31 +219,13 @@ impl XattrGroup {
     }
 }
 
-/// Receives the bytes a stored-byte copy reads, or throws them away.
-enum StoredBytesSink<'w, 'a> {
-    Skip,
-    Writer(&'w mut VmWriter<'a>),
-}
-
-impl StoredBytesSink<'_, '_> {
-    fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        match self {
-            Self::Skip => Ok(()),
-            Self::Writer(writer) => {
-                writer.write_fallible(&mut VmReader::from(bytes))?;
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Copies stored bytes to the sink in `STORED_COPY_CHUNK`-byte chunks.
+/// Copies `len` stored bytes from `reader` into `writer` in `STORED_COPY_CHUNK`-byte chunks.
 ///
 /// A value length is 32 bits and may reach 4 GiB, so it never sizes an allocation; a name
 /// length is 16 bits and bounded by the entry header, so it may.
 fn copy_stored_bytes(
     reader: &mut MetadataReader<'_>,
-    sink: &mut StoredBytesSink<'_, '_>,
+    writer: &mut VmWriter<'_>,
     len: usize,
 ) -> Result<()> {
     let mut chunk = [0u8; STORED_COPY_CHUNK];
@@ -288,7 +233,7 @@ fn copy_stored_bytes(
     while remaining > 0 {
         let take = remaining.min(STORED_COPY_CHUNK);
         reader.read_exact(&mut chunk[..take])?;
-        sink.write(&chunk[..take])?;
+        writer.write_fallible(&mut VmReader::from(&chunk[..take]))?;
         remaining -= take;
     }
     Ok(())
@@ -360,11 +305,7 @@ impl<'a> XattrGroupReader<'a> {
             // Both the skipped and the visible entries consume the value, or the next
             // entry would start inside it.
             let value_header = Self::next_value_header(&mut reader)?;
-            copy_stored_bytes(
-                &mut reader,
-                &mut StoredBytesSink::Skip,
-                value_header.stored_value_len(),
-            )?;
+            reader.skip(value_header.stored_value_len())?;
         }
 
         Ok(total)
@@ -391,19 +332,12 @@ impl<'a> XattrGroupReader<'a> {
             let matched =
                 header.prefix_name() == Some(prefix) && name.as_slice() == bare_name.as_bytes();
             if !matched {
-                copy_stored_bytes(
-                    &mut reader,
-                    &mut StoredBytesSink::Skip,
-                    value_header.stored_value_len(),
-                )?;
+                reader.skip(value_header.stored_value_len())?;
                 continue;
             }
 
             let (value_position, value_len) = if header.is_out_of_line() {
-                let mut reference_bytes = [0u8; size_of::<XattrRef>()];
-                reader.read_exact(&mut reference_bytes)?;
-                let reference =
-                    XattrRef::decode(&reference_bytes).expect("the reference is eight bytes");
+                let reference: XattrRef = reader.read_val()?;
                 let position = reference
                     .to_metadata_ref(self.group.xattr_table_start())
                     .ok_or_else(|| errno!(EIO, "the out-of-line reference does not resolve"))?;
@@ -426,11 +360,7 @@ impl<'a> XattrGroupReader<'a> {
             }
 
             let mut value_reader = MetadataReader::new(self.context, value_position);
-            copy_stored_bytes(
-                &mut value_reader,
-                &mut StoredBytesSink::Writer(writer),
-                value_len,
-            )?;
+            copy_stored_bytes(&mut value_reader, writer, value_len)?;
             return Ok(value_len);
         }
 
@@ -439,9 +369,7 @@ impl<'a> XattrGroupReader<'a> {
 
     /// Reads the next attribute's entry header.
     fn next_entry_header(reader: &mut MetadataReader<'_>) -> Result<XattrEntryHeader> {
-        let mut bytes = [0u8; size_of::<XattrEntryHeader>()];
-        reader.read_exact(&mut bytes)?;
-        Ok(XattrEntryHeader::decode(&bytes).expect("the entry header is four bytes"))
+        reader.read_val()
     }
 
     /// Reads the next attribute's stored name bytes.
@@ -456,8 +384,6 @@ impl<'a> XattrGroupReader<'a> {
 
     /// Reads the next value header.
     fn next_value_header(reader: &mut MetadataReader<'_>) -> Result<XattrValueHeader> {
-        let mut bytes = [0u8; size_of::<XattrValueHeader>()];
-        reader.read_exact(&mut bytes)?;
-        Ok(XattrValueHeader::decode(&bytes).expect("the value header is four bytes"))
+        reader.read_val()
     }
 }

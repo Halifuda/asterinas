@@ -11,8 +11,6 @@
 
 #![short_vis_path::add(squashfs)]
 
-use crate::prelude::FromBytes;
-
 /// An eight-byte reference: a 48-bit table offset in the high six bytes, a 16-bit
 /// in-block offset in the low two.
 ///
@@ -23,7 +21,7 @@ use crate::prelude::FromBytes;
 ///
 /// # Invariants
 ///
-/// The table offset is the packed word's high 48 bits, so [`TableRef::decode`] cannot
+/// The table offset is the packed word's high 48 bits, so a decoded value cannot
 /// exceed the bound; [`TableRef::from_parts`] checks its argument before packing it.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Pod)]
@@ -34,11 +32,6 @@ pub(in squashfs) struct TableRef {
 impl TableRef {
     /// The bits the packed word gives the in-block offset; the rest is the table offset.
     const IN_BLOCK_OFFSET_BITS: u32 = u16::BITS;
-
-    /// Decodes the pair from exactly its eight image bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
 
     /// Builds the pair from its two parts.
     ///

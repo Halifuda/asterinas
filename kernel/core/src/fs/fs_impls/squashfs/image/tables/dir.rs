@@ -180,14 +180,12 @@ impl<'a> DirCursor<'a> {
                         ));
                     }
 
-                    let mut header_bytes = [0u8; size_of::<DirHeader>()];
-                    if let Err(error) = self.reader.read_exact(&mut header_bytes) {
-                        return self.on_damage(error);
-                    }
+                    let header: DirHeader = match self.reader.read_val() {
+                        Ok(header) => header,
+                        Err(error) => return self.on_damage(error),
+                    };
                     self.remaining -= size_of::<DirHeader>();
                     self.consumed += size_of::<DirHeader>();
-                    let header = DirHeader::decode(&header_bytes)
-                        .expect("the header buffer is exactly its size");
 
                     let count = header.entry_count();
                     if count > MAX_ENTRIES_PER_HEADER {
@@ -206,14 +204,12 @@ impl<'a> DirCursor<'a> {
                 return self.on_damage(errno!(EIO, "the directory content ends inside an entry"));
             }
 
-            let mut entry_bytes = [0u8; size_of::<DirEntryHeader>()];
-            if let Err(error) = self.reader.read_exact(&mut entry_bytes) {
-                return self.on_damage(error);
-            }
+            let entry_header: DirEntryHeader = match self.reader.read_val() {
+                Ok(entry_header) => entry_header,
+                Err(error) => return self.on_damage(error),
+            };
             self.remaining -= size_of::<DirEntryHeader>();
             self.consumed += size_of::<DirEntryHeader>();
-            let entry_header =
-                DirEntryHeader::decode(&entry_bytes).expect("the entry buffer is exactly its size");
 
             let name_len = entry_header.name_len();
             if name_len > MAX_NAME_LEN {
@@ -436,6 +432,13 @@ impl<'a> DirReader<'a> {
             },
         }
     }
+
+    /// Reads a plain `Pod` record from the current position and advances the reader.
+    fn read_val<T: Pod>(&mut self) -> Result<T> {
+        let mut val = T::new_zeroed();
+        self.read_exact(val.as_mut_bytes())?;
+        Ok(val)
+    }
 }
 
 /// Opens a metadata reader positioned at logical byte `target` using the index when possible.
@@ -482,12 +485,9 @@ fn select_dir_index(
     let mut selected: Option<(usize, u32)> = None;
 
     for _ in 0..usize::from(inode.index_count()) {
-        let mut header_bytes = [0u8; size_of::<DirIndexEntryHeader>()];
-        if reader.read_exact(&mut header_bytes).is_err() {
+        let Ok(header) = reader.read_val::<DirIndexEntryHeader>() else {
             break;
-        }
-        let header = DirIndexEntryHeader::decode(&header_bytes)
-            .expect("the index header buffer is exactly its size");
+        };
         let name_len = header.name_len();
         if name_len > MAX_NAME_LEN {
             break;

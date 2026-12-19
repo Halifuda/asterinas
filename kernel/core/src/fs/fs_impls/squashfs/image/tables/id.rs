@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use super::super::{
     super::format::{
-        block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
+        block::METADATA_BLOCK_SIZE,
         metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
     },
@@ -41,8 +41,9 @@ impl IdTable {
         let super_block = image.super_block();
         let count = super_block.no_ids();
         let index_bytes = usize::from(count) * ID_VALUE_SIZE;
+        let block_count = index_bytes.div_ceil(METADATA_BLOCK_SIZE);
         // The index holds one 8-byte position per metadata block of id values.
-        let index_len = index_bytes.div_ceil(METADATA_BLOCK_SIZE) * ID_INDEX_ENTRY_SIZE;
+        let index_len = block_count * ID_INDEX_ENTRY_SIZE;
 
         let next_table = match super_block.xattr_id_table_start() {
             NO_TABLE_START => super_block.stored_bytes(),
@@ -67,42 +68,8 @@ impl IdTable {
             ));
         }
 
-        let mut bytes = vec![0u8; index_len];
-        image.read_exact_at(super_block.id_table_start(), &mut bytes)?;
-
-        let mut index = Vec::with_capacity(index_len / ID_INDEX_ENTRY_SIZE);
-        for entry in bytes.as_chunks::<ID_INDEX_ENTRY_SIZE>().0 {
-            index.push(u64::from_le_bytes(*entry));
-        }
-
-        let mut previous = None;
-        for &position in &index {
-            if position >= super_block.id_table_start() {
-                return Err(errno!(
-                    EINVAL,
-                    "an id block starts at or after the id index table"
-                ));
-            }
-            // Consecutive id blocks lie at most one stored metadata block apart: a 2-byte
-            // header plus a payload of at most `METADATA_BLOCK_SIZE` bytes.
-            if let Some(previous) = previous
-                && (position <= previous
-                    || position - previous
-                        > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64)
-            {
-                return Err(errno!(EINVAL, "the id block positions are out of order"));
-            }
-            previous = Some(position);
-        }
-        if let Some(&last) = index.last()
-            && super_block.id_table_start() - last
-                > METADATA_BLOCK_SIZE as u64 + MetadataBlockHeader::SIZE as u64
-        {
-            return Err(errno!(
-                EINVAL,
-                "the last id block is too far from the id index table"
-            ));
-        }
+        let index = super::read_offset_index(image, super_block.id_table_start(), block_count)?;
+        super::validate_block_index(&index, super_block.id_table_start())?;
 
         Ok(Self { index, count })
     }

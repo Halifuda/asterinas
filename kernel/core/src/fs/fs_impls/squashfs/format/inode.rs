@@ -15,7 +15,7 @@
 use ostd::const_assert;
 
 use super::{metadata_ref::MetadataRef, superblock::ImageOffset, table_ref::TableRef};
-use crate::prelude::{FromBytes, TryFromInt};
+use crate::prelude::TryFromInt;
 
 /// The image's no-attribute marker in an inode's xattr index field.
 pub(in squashfs) const NO_XATTR_INDEX: u32 = 0xffff_ffff;
@@ -136,11 +136,6 @@ pub(in squashfs) struct InodeHeader {
 }
 
 impl InodeHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn inode_type(&self) -> u16 {
         self.inode_type
     }
@@ -186,11 +181,6 @@ pub(in squashfs) struct RegInode {
 }
 
 impl RegInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         u64::from(self.data_block_start)
     }
@@ -253,11 +243,6 @@ pub(in squashfs) struct LRegInode {
 }
 
 impl LRegInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
         self.data_block_start
     }
@@ -354,11 +339,6 @@ pub(in squashfs) struct DirInode {
 }
 
 impl DirInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
         self.directory_table_offset
     }
@@ -408,11 +388,6 @@ pub(in squashfs) struct LDirInode {
 }
 
 impl LDirInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -460,11 +435,6 @@ pub(in squashfs) struct SymlinkInode {
 }
 
 impl SymlinkInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -489,11 +459,6 @@ pub(in squashfs) struct DeviceInode {
 }
 
 impl DeviceInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -520,11 +485,6 @@ pub(in squashfs) struct LDeviceInode {
 }
 
 impl LDeviceInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -552,11 +512,6 @@ pub(in squashfs) struct IpcInode {
 }
 
 impl IpcInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }
@@ -577,11 +532,6 @@ pub(in squashfs) struct LIpcInode {
 }
 
 impl LIpcInode {
-    /// Decodes the body from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     pub(in squashfs) fn nlink(&self) -> u32 {
         self.nlink
     }

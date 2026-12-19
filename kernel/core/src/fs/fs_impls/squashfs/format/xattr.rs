@@ -40,11 +40,6 @@ const XATTR_SECURITY_PREFIX: &str = "security.";
 pub(in squashfs) struct XattrRef(TableRef);
 
 impl XattrRef {
-    /// Decodes the reference from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Some(Self(TableRef::decode(bytes)?))
-    }
-
     /// Returns the offset inside the xattr table.
     pub(in squashfs) fn xattr_table_offset(&self) -> u64 {
         self.0.table_offset()
@@ -167,11 +162,6 @@ pub(in squashfs) struct XattrEntryHeader {
 }
 
 impl XattrEntryHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     /// Returns the namespace prefix the type word names, or `None` for a byte the
     /// format does not define.
     pub(in squashfs) fn prefix_name(&self) -> Option<&'static str> {
@@ -215,11 +205,6 @@ pub(in squashfs) struct XattrValueHeader {
 }
 
 impl XattrValueHeader {
-    /// Decodes the header from exactly `size_of::<Self>()` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        Self::read_from_bytes(bytes).ok()
-    }
-
     /// Returns the value's stored byte count.
     pub(in squashfs) fn stored_value_len(&self) -> usize {
         self.stored_value_len as usize
