@@ -41,8 +41,8 @@ impl<K: Copy + Ord, V> SingleFlightClockCache<K, V> {
         }
     }
 
-    /// Returns the cached value for `key`, sharing one `fill` across concurrent misses.
-    pub(super) fn get_or_fill<F>(&self, key: K, fill: F) -> Result<Arc<V>>
+    /// Returns the cached value for `key`, sharing one `fill_fn` across concurrent misses.
+    pub(super) fn get_or_fill<F>(&self, key: K, fill_fn: F) -> Result<Arc<V>>
     where
         F: FnOnce() -> Result<V>,
     {
@@ -54,7 +54,7 @@ impl<K: Copy + Ord, V> SingleFlightClockCache<K, V> {
                     return Ok(value);
                 }
                 FetchStep::Wait(queue) => self.wait_for_change(key, &queue),
-                FetchStep::Fill(queue) => return self.fill(key, queue, fill),
+                FetchStep::Fill(queue) => return self.fill(key, queue, fill_fn),
             }
         }
     }
@@ -89,7 +89,7 @@ impl<K: Copy + Ord, V> SingleFlightClockCache<K, V> {
     }
 
     /// Fills `key` as its owner and publishes the resulting value.
-    fn fill<F>(&self, key: K, queue: Arc<WaitQueue>, fill: F) -> Result<Arc<V>>
+    fn fill<F>(&self, key: K, queue: Arc<WaitQueue>, fill_fn: F) -> Result<Arc<V>>
     where
         F: FnOnce() -> Result<V>,
     {
@@ -99,7 +99,7 @@ impl<K: Copy + Ord, V> SingleFlightClockCache<K, V> {
             queue,
             published: false,
         };
-        let value = Arc::new(fill()?);
+        let value = Arc::new(fill_fn()?);
         let (removed, released) = {
             let mut inner = self.inner.lock();
             let removed = inner.take_inflight(key, &guard.queue);

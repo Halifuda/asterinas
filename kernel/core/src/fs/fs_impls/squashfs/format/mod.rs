@@ -2,9 +2,12 @@
 
 //! The on-disk records of a Squashfs 4.0 image.
 //!
-//! Every record decodes a fixed-width value from bytes the caller already holds: no I/O,
-//! no allocation, no state, and a decode either hands back a checked value or returns
-//! `None`.
+//! Every record describes a fixed-width on-disk value with no I/O, no allocation, and no state.
+//! Plain `Pod` wire records are decoded directly by layout on the reader side (such as via
+//! `MetadataReader::read_val`).
+//! Records with format invariants or explicit decoders (`SuperBlock`, `FragmentEntry`,
+//! `XattrIdTableHeader`, `XattrIdEntry`, `MetadataBlockHeader`, `SizeWord`, and `BlockListEntry`)
+//! provide `decode` and return `None` on invalid input.
 //! Multi-byte fields are little endian on the image; a `Pod` record's bytes are its fields,
 //! and a transforming record decodes field by field.
 //!
