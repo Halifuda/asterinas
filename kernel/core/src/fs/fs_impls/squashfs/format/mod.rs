@@ -24,6 +24,8 @@
 //! | `superblock` | The 96-byte superblock and the geometry it states |
 //! | `xattr` | The xattr id table, its id entries, and the attribute entries and values |
 
+#![short_vis_path::add(squashfs)]
+
 pub(super) mod block;
 pub(super) mod dir;
 pub(super) mod fragment;
