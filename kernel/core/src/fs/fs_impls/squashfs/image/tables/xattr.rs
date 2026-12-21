@@ -29,8 +29,8 @@ use super::super::{
         metadata_ref::MetadataRef,
         superblock::{ImageOffset, NO_TABLE_START},
         xattr::{
-            XATTR_TRUSTED_PREFIX, XattrEntryHeader, XattrIdEntry, XattrIdTableHeader, XattrRef,
-            XattrValueHeader,
+            XATTR_SECURITY_PREFIX, XATTR_TRUSTED_PREFIX, XattrEntryHeader, XattrIdEntry,
+            XattrIdTableHeader, XattrRef, XattrValueHeader,
         },
     },
     Image, ReadContext,
@@ -228,6 +228,8 @@ pub(in squashfs) enum XattrVisibility {
     User,
     /// Every namespace is visible.
     Trusted,
+    /// Only `security.*` (disk prefix 2) is visible.
+    Security,
 }
 
 /// A walk over one inode's xattr group for a listing or a single value, borrowing the mount's
@@ -245,6 +247,8 @@ impl<'a> XattrGroupReader<'a> {
 
     /// Lists the names visible under `visibility` and returns the bytes written.
     ///
+    /// `User` hides `trusted.*`, `Trusted` keeps every prefix, and `Security` keeps only
+    /// `security.*`.
     /// A writer with no space at the start of the call receives nothing and the
     /// return value is the total length the names need; any other writer too small
     /// for the next name fails with `ERANGE` before that name is written.
@@ -262,8 +266,11 @@ impl<'a> XattrGroupReader<'a> {
             let name = Self::next_entry_name(&mut reader, &header)?;
 
             if let Some(prefix) = header.prefix_name().filter(|_| !header.has_reserved_bits())
-                && (matches!(visibility, XattrVisibility::Trusted)
-                    || prefix != XATTR_TRUSTED_PREFIX)
+                && match visibility {
+                    XattrVisibility::User => prefix != XATTR_TRUSTED_PREFIX,
+                    XattrVisibility::Trusted => true,
+                    XattrVisibility::Security => prefix == XATTR_SECURITY_PREFIX,
+                }
             {
                 let needed = prefix.len() + name.len() + 1;
                 if size_query {

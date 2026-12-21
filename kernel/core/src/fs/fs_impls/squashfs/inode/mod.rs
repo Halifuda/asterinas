@@ -368,8 +368,9 @@ impl SquashfsInode {
     /// Non-extended basic regular files, devices, fifos, and sockets have no xattr field and
     /// always return 0. Basic directories and symlinks (which carry a list handler) and all
     /// extended types fail with `EOPNOTSUPP` when the mount has no xattr table, and otherwise list
-    /// the group their xattr index points at. `User` hides `trusted.*` while `Trusted` shows all
-    /// three prefixes; the other two namespaces do not reach a listing.
+    /// the group their xattr index points at. `System` always returns 0 because the image has
+    /// no `system.*` prefix. `User` hides `trusted.*`, `Trusted` shows all three prefixes, and
+    /// `Security` shows only `security.*`; those three share the same flow.
     pub(super) fn list_xattr_impl(
         &self,
         namespace: XattrNamespace,
@@ -378,9 +379,8 @@ impl SquashfsInode {
         let visibility = match namespace {
             XattrNamespace::User => XattrVisibility::User,
             XattrNamespace::Trusted => XattrVisibility::Trusted,
-            XattrNamespace::System | XattrNamespace::Security => {
-                unreachable!("the VFS lists only the user or the trusted namespace")
-            }
+            XattrNamespace::Security => XattrVisibility::Security,
+            XattrNamespace::System => return Ok(0),
         };
 
         match self.record().kind() {

@@ -32,7 +32,7 @@ const XATTR_USER_PREFIX: &str = "user.";
 pub(in squashfs) const XATTR_TRUSTED_PREFIX: &str = "trusted.";
 
 /// The `security.` namespace prefix, selected by a prefix byte of 2.
-const XATTR_SECURITY_PREFIX: &str = "security.";
+pub(in squashfs) const XATTR_SECURITY_PREFIX: &str = "security.";
 
 /// A reference to one inode's xattr records inside the xattr data area.
 ///
