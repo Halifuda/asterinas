@@ -45,10 +45,10 @@ impl PageCacheBackend for SquashfsInode {
         if self.type_impl().is_directory() {
             unreachable!("directory page cache does not use readahead");
         }
-        let start_idx = pages.start_idx();
+        let start_page_idx = pages.start_idx();
         let total_pages = pages.len();
         let mut pages = pages;
-        self.read_page_range(start_idx, total_pages, &mut pages)
+        self.read_page_range(start_page_idx, total_pages, &mut pages)
     }
 
     fn write_page_async(
@@ -62,10 +62,10 @@ impl PageCacheBackend for SquashfsInode {
 }
 
 impl SquashfsInode {
-    /// Fills `total_pages` consecutive locked cache pages starting at `start_idx`.
+    /// Fills `total_pages` consecutive locked cache pages starting at `start_page_idx`.
     fn read_page_range(
         &self,
-        start_idx: usize,
+        start_page_idx: usize,
         total_pages: usize,
         pages: &mut impl Iterator<Item = LockedCachePage>,
     ) -> Result<()> {
@@ -78,14 +78,14 @@ impl SquashfsInode {
         let total_file_pages = file_size.div_ceil(PAGE_SIZE);
         debug_assert!(
             total_pages > 0
-                && start_idx
+                && start_page_idx
                     .checked_add(total_pages)
                     .is_some_and(|end| end <= total_file_pages),
             "the page cache asks for a valid non-empty page range inside the file"
         );
 
         let block_count = file.data_block_count(block_size);
-        let first_block = start_idx / pages_per_block;
+        let first_block = start_page_idx / pages_per_block;
         let mut cursor = if first_block < block_count {
             let block_list = BlockListStart::new(
                 block_count,
@@ -103,50 +103,55 @@ impl SquashfsInode {
             None
         };
 
-        let mut cur_idx = start_idx;
-        let mut remaining = total_pages;
-        while remaining > 0 {
-            let block = cur_idx / pages_per_block;
+        let mut cur_page_idx = start_page_idx;
+        let mut remaining_pages = total_pages;
+        while remaining_pages > 0 {
+            let block_idx = cur_page_idx / pages_per_block;
 
-            if block >= block_count {
+            if block_idx >= block_count {
                 debug_assert_eq!(
-                    block, block_count,
+                    block_idx, block_count,
                     "a fragment tail starts right after the last data block"
                 );
-                let offset_in_block_pages = cur_idx % pages_per_block;
-                let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
-                let sub_bytes = (file_size - cur_idx * PAGE_SIZE).min(remaining * PAGE_SIZE);
+                let offset_in_block_bytes = (cur_page_idx % pages_per_block) * PAGE_SIZE;
+                let len_bytes =
+                    (file_size - cur_page_idx * PAGE_SIZE).min(remaining_pages * PAGE_SIZE);
                 self.read_fragment_pages(
                     &fs,
                     context,
                     offset_in_block_bytes,
-                    remaining,
-                    sub_bytes,
+                    remaining_pages,
+                    len_bytes,
                     pages,
                 )?;
                 break;
             }
 
-            let stored = cursor
+            let block = cursor
                 .as_mut()
                 .expect("a block index before block_count has an open cursor")
                 .next_block()?
                 .expect("the cursor advances with block_count, so this block is in the list");
-            let span = BlockSpan::next(cur_idx, remaining, pages_per_block, stored.expected_len());
+            let in_block = InBlockRange::from_page_range(
+                cur_page_idx,
+                remaining_pages,
+                pages_per_block,
+                block.expected_len(),
+            );
 
-            match stored.kind() {
-                DataBlockKind::Sparse => zero_pages(pages, span.sub_pages)?,
+            match block.kind() {
+                DataBlockKind::Sparse => zero_pages(pages, in_block.page_count)?,
                 DataBlockKind::ZeroLength => {
                     return Err(errno!(
                         EIO,
                         "the block list entry states a zero-length stored block"
                     ));
                 }
-                DataBlockKind::Stored => read_stored_block(context, &stored, &span, pages)?,
+                DataBlockKind::Stored => read_stored_block(context, &block, &in_block, pages)?,
             }
 
-            cur_idx += span.sub_pages;
-            remaining -= span.sub_pages;
+            cur_page_idx += in_block.page_count;
+            remaining_pages -= in_block.page_count;
         }
 
         Ok(())
@@ -223,12 +228,11 @@ impl SquashfsInode {
     }
 }
 
-/// Describes the contiguous slice of one data block covered by a page run.
-struct BlockSpan {
-    offset_in_block_bytes: usize,
-    sub_pages: usize,
-    sub_bytes: usize,
-    is_full_block: bool,
+/// Describes the contiguous range of one data block covered by a page run.
+struct InBlockRange {
+    offset_bytes: usize,
+    page_count: usize,
+    len_bytes: usize,
 }
 
 /// Selects how a stored data block reaches cache pages.
@@ -238,30 +242,41 @@ enum ReadRoute {
     Cached,
 }
 
-impl BlockSpan {
-    /// Computes the page and byte span covered within the current data block.
-    fn next(cur_idx: usize, remaining: usize, pages_per_block: usize, expected_len: usize) -> Self {
-        let offset_in_block_pages = cur_idx % pages_per_block;
-        let offset_in_block_bytes = offset_in_block_pages * PAGE_SIZE;
-        let block_valid_pages = expected_len.div_ceil(PAGE_SIZE);
+impl InBlockRange {
+    /// Computes the range covered within the current data block by a page run.
+    fn from_page_range(
+        cur_page_idx: usize,
+        remaining_pages: usize,
+        pages_per_block: usize,
+        block_expected_len: usize,
+    ) -> Self {
+        let offset_in_block_pages = cur_page_idx % pages_per_block;
+        let offset_bytes = offset_in_block_pages * PAGE_SIZE;
+        let block_valid_pages = block_expected_len.div_ceil(PAGE_SIZE);
         debug_assert!(
             offset_in_block_pages < block_valid_pages,
             "the page index lies within the block's valid pages"
         );
-        let sub_pages = remaining.min(block_valid_pages - offset_in_block_pages);
-        let sub_bytes = (expected_len - offset_in_block_bytes).min(sub_pages * PAGE_SIZE);
-        let is_full_block = offset_in_block_pages == 0 && sub_pages == block_valid_pages;
+        let page_count = remaining_pages.min(block_valid_pages - offset_in_block_pages);
+        let len_bytes = (block_expected_len - offset_bytes).min(page_count * PAGE_SIZE);
         Self {
-            offset_in_block_bytes,
-            sub_pages,
-            sub_bytes,
-            is_full_block,
+            offset_bytes,
+            page_count,
+            len_bytes,
         }
     }
 
+    /// Returns whether the range covers the entire data block.
+    fn is_full_block(&self, block_expected_len: usize) -> bool {
+        self.offset_bytes == 0 && self.len_bytes == block_expected_len
+    }
+
     /// Chooses the read route for a stored block from block coverage and compression state.
-    fn read_route(&self, is_uncompressed: bool) -> ReadRoute {
-        match (self.is_full_block, is_uncompressed) {
+    fn read_route(&self, block: &DataBlockDescriptor) -> ReadRoute {
+        match (
+            self.is_full_block(block.expected_len()),
+            block.is_uncompressed(),
+        ) {
             (true, false) => ReadRoute::BypassCompressed,
             (_, true) => ReadRoute::BypassUncompressed,
             (false, false) => ReadRoute::Cached,
@@ -272,52 +287,52 @@ impl BlockSpan {
 /// Reads one stored data block through the selected route into consecutive cache pages.
 fn read_stored_block(
     context: ReadContext<'_>,
-    stored: &DataBlockDescriptor,
-    span: &BlockSpan,
+    block: &DataBlockDescriptor,
+    in_block: &InBlockRange,
     pages: &mut impl Iterator<Item = LockedCachePage>,
 ) -> Result<()> {
-    match span.read_route(stored.is_uncompressed()) {
+    match in_block.read_route(block) {
         ReadRoute::BypassCompressed => {
-            let decoded = stored.read_direct(context)?;
+            let decoded = block.read_direct(context)?;
             debug_assert_eq!(
-                span.offset_in_block_bytes, 0,
+                in_block.offset_bytes, 0,
                 "a full-block bypass starts at byte zero"
             );
             debug_assert_eq!(
-                span.sub_bytes,
+                in_block.len_bytes,
                 decoded.len(),
                 "a full-block bypass covers the decoded block"
             );
-            fill_pages_from_slice(pages, span.sub_pages, &decoded)?;
+            fill_pages_from_slice(pages, in_block.page_count, &decoded)?;
         }
-        ReadRoute::BypassUncompressed if span.sub_pages == 1 => {
+        ReadRoute::BypassUncompressed if in_block.page_count == 1 => {
             let page = pages
                 .next()
                 .expect("the page iterator matches the declared run length");
             let mut writer = page.writer().to_fallible();
-            writer.limit(span.sub_bytes);
-            stored.read_uncompressed_range(context, span.offset_in_block_bytes, &mut writer)?;
-            if span.sub_bytes < PAGE_SIZE {
-                page.fill_zeros(span.sub_bytes, PAGE_SIZE - span.sub_bytes)?;
+            writer.limit(in_block.len_bytes);
+            block.read_uncompressed_range(context, in_block.offset_bytes, &mut writer)?;
+            if in_block.len_bytes < PAGE_SIZE {
+                page.fill_zeros(in_block.len_bytes, PAGE_SIZE - in_block.len_bytes)?;
             }
             page.set_up_to_date();
         }
         ReadRoute::BypassUncompressed => {
-            let mut buf = vec![0u8; span.sub_bytes];
-            stored.read_uncompressed_range(
+            let mut buf = vec![0u8; in_block.len_bytes];
+            block.read_uncompressed_range(
                 context,
-                span.offset_in_block_bytes,
+                in_block.offset_bytes,
                 &mut VmWriter::from(buf.as_mut_slice()).to_fallible(),
             )?;
-            fill_pages_from_slice(pages, span.sub_pages, &buf)?;
+            fill_pages_from_slice(pages, in_block.page_count, &buf)?;
         }
         ReadRoute::Cached => {
-            let hold = stored.load(context)?;
+            let hold = block.load(context)?;
             let slice = hold
                 .decoded_bytes()
-                .get(span.offset_in_block_bytes..span.offset_in_block_bytes + span.sub_bytes)
+                .get(in_block.offset_bytes..in_block.offset_bytes + in_block.len_bytes)
                 .expect("the cached block matches its expected length");
-            fill_pages_from_slice(pages, span.sub_pages, slice)?;
+            fill_pages_from_slice(pages, in_block.page_count, slice)?;
         }
     }
     Ok(())
