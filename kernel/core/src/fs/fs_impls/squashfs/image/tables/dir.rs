@@ -7,8 +7,6 @@
 
 #![short_vis_path::add(squashfs)]
 
-use alloc::string::String;
-
 use ostd::mm::VmIo;
 
 use super::super::{
@@ -32,12 +30,12 @@ pub(in squashfs) const DOT_ENTRY_OFFSET: usize = 1;
 /// begin.
 pub(in squashfs) const OWN_ENTRIES_OFFSET: usize = 3;
 
-/// A directory entry: its inode reference, inode number, kind, and name.
+/// A directory entry: its inode reference, inode number, kind, and raw name bytes.
 pub(in squashfs) struct DirEntry {
     inode_ref: InodeRef,
     inode_number: u64,
     kind: Option<InodeKind>,
-    name: String,
+    name: Vec<u8>,
 }
 
 impl DirEntry {
@@ -53,7 +51,7 @@ impl DirEntry {
         self.kind
     }
 
-    pub(in squashfs) fn name(&self) -> &str {
+    pub(in squashfs) fn name(&self) -> &[u8] {
         &self.name
     }
 }
@@ -266,15 +264,12 @@ impl<'a> DirCursor<'a> {
                     .on_damage(errno!(EIO, "the entry's inode number is outside the image"));
             }
             let inode_number = inode_number as u64;
-            let Ok(name) = String::from_utf8(name_bytes) else {
-                return self.on_damage(errno!(EIO, "the entry name is not valid UTF-8"));
-            };
 
             return Ok(Some(DirEntry {
                 inode_ref,
                 inode_number,
                 kind,
-                name,
+                name: name_bytes,
             }));
         }
     }

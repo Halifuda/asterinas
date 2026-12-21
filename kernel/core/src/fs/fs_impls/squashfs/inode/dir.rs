@@ -38,7 +38,7 @@ impl SquashfsInode {
         while let Some(entry) = cursor.next_entry()? {
             // Squashfs directory entries are sorted in byte-lexicographical (`strcmp`) order;
             // Linux stops early on the first byte: <https://elixir.bootlin.com/linux/v7.2/source/fs/squashfs/namei.c#L190-L191>.
-            match entry.name().cmp(name) {
+            match entry.name().cmp(name.as_bytes()) {
                 Ordering::Less => continue,
                 Ordering::Greater => break,
                 Ordering::Equal => {}
@@ -91,8 +91,10 @@ impl SquashfsInode {
                 .kind()
                 .map(Self::vfs_inode_type)
                 .unwrap_or(InodeType::Unknown);
+            let name = core::str::from_utf8(entry.name())
+                .map_err(|_| errno!(EOPNOTSUPP, "the directory entry name is not UTF-8"))?;
             if visitor
-                .visit(entry.name(), entry.inode_number(), kind, next)
+                .visit(name, entry.inode_number(), kind, next)
                 .is_err()
             {
                 break;

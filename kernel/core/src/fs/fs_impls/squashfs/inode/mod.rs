@@ -306,7 +306,7 @@ impl SquashfsInode {
         Ok(read_len)
     }
 
-    /// Returns the symbolic link's target; a target that is not UTF-8 is `EILSEQ`.
+    /// Returns the symbolic link's target; a target that is not UTF-8 is `EOPNOTSUPP`.
     pub(super) fn read_link_impl(&self) -> Result<SymbolicLink> {
         if !matches!(
             self.record().kind(),
@@ -318,7 +318,7 @@ impl SquashfsInode {
         let fs = self.mount();
         let target = self.record().symlink_target(fs.read_context())?;
         let target = String::from_utf8(target)
-            .map_err(|_| errno!(EILSEQ, "the symlink target is not UTF-8"))?;
+            .map_err(|_| errno!(EOPNOTSUPP, "the symlink target is not UTF-8"))?;
 
         Ok(SymbolicLink::Plain(target))
     }
