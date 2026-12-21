@@ -249,6 +249,7 @@ impl<'a> XattrGroupReader<'a> {
     ///
     /// `User` hides `trusted.*`, `Trusted` keeps every prefix, and `Security` keeps only
     /// `security.*`.
+    ///
     /// A writer with no space at the start of the call receives nothing and the
     /// return value is the total length the names need; any other writer too small
     /// for the next name fails with `ERANGE` before that name is written.

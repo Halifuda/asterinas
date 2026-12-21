@@ -132,6 +132,13 @@ impl SquashfsInode {
         Err(errno!(EROFS, "the filesystem is read-only"))
     }
 
+    /// Returns the metadata of the inode, including its allocated sectors.
+    ///
+    /// The xattr sector count matches Linux's 32-bit wrapping: a zero-length list
+    /// wraps to `0x0080_0000` (8,388,608) sectors instead of rounding up.
+    ///
+    /// Reference:
+    /// <https://elixir.bootlin.com/linux/v6.17/source/fs/squashfs/inode.c#L440-L441>
     pub(super) fn metadata_impl(&self) -> Result<Metadata> {
         let fs = self.mount();
         let context = fs.read_context();
@@ -164,8 +171,8 @@ impl SquashfsInode {
             && let Some(xattr_index) = self.record().xattr_index(context)?
         {
             let group = xattr_table.lookup(xattr_index, context)?;
-            // Match Linux's 32-bit `((size - 1) >> 9) + 1` wrapping (including `size == 0`),
-            // so do not rewrite this with `div_ceil`.
+            // A zero-length list wraps to 8,388,608 sectors; do not rewrite this
+            // with `div_ceil`.
             let xattr_sectors =
                 ((group.stored_xattr_len().wrapping_sub(1) >> SECTOR_SHIFT) + 1) as usize;
             nr_sectors_allocated += xattr_sectors;

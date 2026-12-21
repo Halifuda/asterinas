@@ -18,6 +18,13 @@ use crate::{
 };
 
 impl SquashfsInode {
+    /// Looks up the directory entry with the given name.
+    ///
+    /// Squashfs directory entries are sorted in byte-lexicographical order, and
+    /// Linux stops early on the first byte.
+    ///
+    /// Reference:
+    /// <https://elixir.bootlin.com/linux/v7.2/source/fs/squashfs/namei.c#L190-L191>
     pub(in super::super) fn lookup_impl(&self, name: &str) -> Result<Arc<dyn Inode>> {
         if !self.type_impl().is_directory() {
             return Err(errno!(ENOTDIR, "a file has no children"));
@@ -36,8 +43,6 @@ impl SquashfsInode {
             .lookup_cursor(context, name, self.page_cache.as_ref())?;
 
         while let Some(entry) = cursor.next_entry()? {
-            // Squashfs directory entries are sorted in byte-lexicographical (`strcmp`) order;
-            // Linux stops early on the first byte: <https://elixir.bootlin.com/linux/v7.2/source/fs/squashfs/namei.c#L190-L191>.
             match entry.name().cmp(name.as_bytes()) {
                 Ordering::Less => continue,
                 Ordering::Greater => break,
