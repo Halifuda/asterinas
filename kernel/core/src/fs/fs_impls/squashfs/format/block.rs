@@ -2,139 +2,82 @@
 
 //! The length-and-compression word in front of every stored block.
 //!
-//! Metadata blocks and file data blocks share one framing: a length word whose top
-//! bit says whether the payload is stored compressed, and whose low bits are the
-//! stored length.
-//! Metadata blocks use a 16-bit word and a fixed decoded size; a file's block list and a
-//! fragment entry use a 32-bit word and a per-block size.
-//! The 32-bit word decodes through [`SizeWord`]; the metadata header decodes its own 16-bit
-//! word.
-//! Either way the payload belongs to the layer that fetches it.
+//! Metadata blocks and file data blocks share one framing: a length word whose bit
+//! just above the stored length says whether the payload is stored compressed, and
+//! whose low bits are the stored length.
+//! Metadata blocks use a 16-bit word capped at a fixed decoded size; a file's block
+//! list and a fragment entry use a 32-bit word capped per block.
+//! Both widths decode through [`PackedSizeWord`], instanced as the aliases below; the
+//! payload belongs to the layer that fetches it.
 
 #![short_vis_path::add(squashfs)]
 
 /// The decoded size of one metadata block, which the format caps at 8192 bytes.
 pub(in squashfs) const METADATA_BLOCK_SIZE: usize = 8192;
 
-const METADATA_UNCOMPRESSED_BIT: u16 = 1 << 15;
-
-const METADATA_STORED_LEN_MASK: u16 = !METADATA_UNCOMPRESSED_BIT;
-
-/// The header word of a metadata block.
+/// A decoded length-and-compression word of one stored-block framing.
 ///
-/// A decoded header's stored length lies in `1..=METADATA_BLOCK_SIZE`; the format's
-/// zero, which stands for an uncompressed full block, decodes to `None`.
+/// The low `LEN_BITS` bits are the stored byte count, bit `LEN_BITS` marks the bytes
+/// uncompressed, and the bits above it are reserved and must be zero.
+/// A decoded value's stored length lies in `MIN_LEN..=MAX_LEN`.
+/// This is a decoded view, not a byte image of itself: `Self::SIZE` is the wire word's
+/// width, not `size_of::<Self>()`.
 #[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct MetadataBlockHeader {
+pub(in squashfs) struct PackedSizeWord<
+    const WIRE_BYTES: usize,
+    const LEN_BITS: u32,
+    const MIN_LEN: usize,
+    const MAX_LEN: usize,
+> {
     /// The stored byte count.
     stored_len: usize,
     /// Whether the bytes are stored uncompressed.
     is_uncompressed: bool,
 }
 
-impl MetadataBlockHeader {
-    pub(in squashfs) const SIZE: usize = size_of::<u16>();
+impl<const WIRE_BYTES: usize, const LEN_BITS: u32, const MIN_LEN: usize, const MAX_LEN: usize>
+    PackedSizeWord<WIRE_BYTES, LEN_BITS, MIN_LEN, MAX_LEN>
+{
+    /// The width of the wire word in bytes.
+    pub(in squashfs) const SIZE: usize = WIRE_BYTES;
 
-    /// Decodes the header from exactly `Self::SIZE` bytes.
+    /// The mask that selects the stored-length bits.
+    const STORED_LEN_MASK: u32 = (1 << LEN_BITS) - 1;
+
+    /// The bit just above the length that marks the bytes uncompressed.
+    const UNCOMPRESSED_BIT: u32 = 1 << LEN_BITS;
+
+    /// Decodes a word from exactly `Self::SIZE` little-endian bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != Self::SIZE {
             return None;
         }
-        let word = u16::from_le_bytes([bytes[0], bytes[1]]);
-        let stored_len = usize::from(word & METADATA_STORED_LEN_MASK);
-        // A zero length is the format's shorthand for a full block, not a stored one.
-        if stored_len == 0 || stored_len > METADATA_BLOCK_SIZE {
+        let mut buf = [0u8; 4];
+        buf[..WIRE_BYTES].copy_from_slice(bytes);
+        Self::decode_word(u32::from_le_bytes(buf))
+    }
+
+    /// Splits a wire word into stored length and compression flag, rejecting reserved
+    /// bits above the flag and stored lengths outside `MIN_LEN..=MAX_LEN`.
+    pub(super) fn decode_word(word: u32) -> Option<Self> {
+        const {
+            assert!(WIRE_BYTES == 2 || WIRE_BYTES == 4);
+            assert!(LEN_BITS > 0 && LEN_BITS < (WIRE_BYTES as u32) * 8);
+        }
+        if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
+            return None;
+        }
+        let stored_len = (word & Self::STORED_LEN_MASK) as usize;
+        if !(MIN_LEN..=MAX_LEN).contains(&stored_len) {
             return None;
         }
         Some(Self {
             stored_len,
-            is_uncompressed: word & METADATA_UNCOMPRESSED_BIT != 0,
-        })
-    }
-
-    /// Returns the stored byte count.
-    pub(in squashfs) fn stored_len(&self) -> usize {
-        self.stored_len
-    }
-
-    /// Returns whether the bytes are stored uncompressed.
-    pub(in squashfs) fn is_uncompressed(&self) -> bool {
-        self.is_uncompressed
-    }
-}
-
-/// The stored length and the compression flag of one size word.
-///
-/// A block list entry and a fragment entry state their block the same way:
-/// the low 24 bits are the stored byte count, bit 24 marks the bytes uncompressed,
-/// and the seven bits above it are reserved.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct SizeWord {
-    /// The stored byte count.
-    stored_len: usize,
-    /// Whether the bytes are stored uncompressed.
-    is_uncompressed: bool,
-}
-
-impl SizeWord {
-    /// The width of the stored length in the low 24 bits of the word.
-    const STORED_LEN_BITS: u32 = 24;
-    /// The mask that selects those 24 bits.
-    const STORED_LEN_MASK: u32 = (1 << Self::STORED_LEN_BITS) - 1;
-    /// The bit just above the length that marks the bytes uncompressed.
-    const UNCOMPRESSED_BIT: u32 = 1 << Self::STORED_LEN_BITS;
-
-    /// Decodes one size word, rejecting the reserved bits above the flag.
-    pub(super) fn decode(word: u32) -> Option<Self> {
-        if word & !(Self::UNCOMPRESSED_BIT | Self::STORED_LEN_MASK) != 0 {
-            return None;
-        }
-        Some(Self {
-            stored_len: (word & Self::STORED_LEN_MASK) as usize,
             is_uncompressed: word & Self::UNCOMPRESSED_BIT != 0,
         })
     }
 
     /// Returns the stored byte count.
-    pub(super) fn stored_len(&self) -> usize {
-        self.stored_len
-    }
-
-    /// Returns whether the bytes are stored uncompressed.
-    pub(super) fn is_uncompressed(&self) -> bool {
-        self.is_uncompressed
-    }
-}
-
-/// One block list entry, decoded from the four-byte size word.
-///
-/// The entry is not a byte image of itself: `Self::SIZE` is the stored word's width,
-/// not `size_of::<Self>()`.
-#[derive(Clone, Copy, Debug)]
-pub(in squashfs) struct BlockListEntry {
-    /// The stored byte count.
-    stored_len: usize,
-    /// Whether the bytes are stored uncompressed.
-    is_uncompressed: bool,
-}
-
-impl BlockListEntry {
-    pub(in squashfs) const SIZE: usize = size_of::<u32>();
-
-    /// Decodes the entry from exactly `Self::SIZE` bytes.
-    pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != Self::SIZE {
-            return None;
-        }
-        let word = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        let size = SizeWord::decode(word)?;
-        Some(Self {
-            stored_len: size.stored_len(),
-            is_uncompressed: size.is_uncompressed(),
-        })
-    }
-
-    /// Returns the stored byte count.
     pub(in squashfs) fn stored_len(&self) -> usize {
         self.stored_len
     }
@@ -144,3 +87,18 @@ impl BlockListEntry {
         self.is_uncompressed
     }
 }
+
+/// The 16-bit header word of a metadata block.
+///
+/// A decoded header's stored length lies in `1..=METADATA_BLOCK_SIZE`; the format's
+/// zero, which stands for an uncompressed full block, decodes to `None`.
+pub(in squashfs) type MetadataBlockHeader = PackedSizeWord<2, 15, 1, METADATA_BLOCK_SIZE>;
+
+/// One block list entry, decoded from the four-byte size word.
+///
+/// A zero stored length is a valid entry: it names a sparse block or a zero-length
+/// stored block, which the reader tells apart by the compression flag.
+pub(in squashfs) type BlockListEntry = PackedSizeWord<4, 24, 0, { (1 << 24) - 1 }>;
+
+/// The 32-bit size word of a fragment entry, whose stored length is non-zero.
+pub(super) type FragmentSizeWord = PackedSizeWord<4, 24, 1, { (1 << 24) - 1 }>;

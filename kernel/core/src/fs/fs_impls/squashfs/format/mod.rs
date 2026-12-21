@@ -6,7 +6,7 @@
 //! Plain `Pod` wire records are decoded directly by layout on the reader side (such as via
 //! `MetadataReader::read_val`).
 //! Records with format invariants or explicit decoders (`SuperBlock`, `FragmentEntry`,
-//! `XattrIdTableHeader`, `XattrIdEntry`, `MetadataBlockHeader`, `SizeWord`, and `BlockListEntry`)
+//! `XattrIdTableHeader`, `XattrIdEntry`, `MetadataBlockHeader`, and `BlockListEntry`)
 //! provide `decode` and return `None` on invalid input.
 //! Multi-byte fields are little endian on the image; a `Pod` record's bytes are its fields,
 //! and a transforming record decodes field by field.

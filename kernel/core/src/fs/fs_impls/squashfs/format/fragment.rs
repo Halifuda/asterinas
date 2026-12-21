@@ -13,7 +13,7 @@
 
 use ostd::const_assert;
 
-use super::{block::SizeWord, superblock::ImageOffset};
+use super::{block::FragmentSizeWord, superblock::ImageOffset};
 use crate::prelude::FromBytes;
 
 /// One 16-byte fragment-table entry: where the fragment block starts, its size
@@ -22,7 +22,7 @@ use crate::prelude::FromBytes;
 /// The bytes are the format's own, so `size_of::<FragmentEntry>()` is the record's
 /// width and the type can be read straight out of the image.
 /// The stored length and the compression flag are not fields: they are the two halves of
-/// the size word, split by [`SizeWord`].
+/// the size word, split by [`FragmentSizeWord`].
 ///
 /// # Invariants
 ///
@@ -44,11 +44,7 @@ impl FragmentEntry {
     /// Decodes one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let record = Self::read_from_bytes(bytes).ok()?;
-        let size = SizeWord::decode(record.size_word)?;
-        // Zero stored bytes names no fragment block: a fragment entry has no sparse form.
-        if size.stored_len() == 0 {
-            return None;
-        }
+        FragmentSizeWord::decode_word(record.size_word)?;
         Some(record)
     }
 
@@ -68,8 +64,9 @@ impl FragmentEntry {
     }
 
     /// Decodes the size word the record was validated with.
-    fn size(&self) -> SizeWord {
-        SizeWord::decode(self.size_word).expect("decode checked the fragment's size word")
+    fn size(&self) -> FragmentSizeWord {
+        FragmentSizeWord::decode_word(self.size_word)
+            .expect("decode checked the fragment's size word")
     }
 }
 
