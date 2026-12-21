@@ -395,7 +395,6 @@ pub(super) fn read_bytes_at(
 /// Reads directory bytes from a metadata stream or a cached extended directory.
 enum DirReader<'a> {
     Metadata(MetadataReader<'a>),
-    // Reads directly via `PageCache::read_bytes`, assuming `Vmo::read` will drop its per-call allocation.
     Cached {
         cache: &'a PageCache,
         offset: usize,

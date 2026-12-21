@@ -18,7 +18,10 @@ use crate::{
     vm::page_cache::{ErrorRecord, LockedCachePage, PageCacheBackend, PageRun},
 };
 
-/// Caps inline page buffering at the page-cache batch size so normal runs avoid heap allocation.
+/// Inline stack capacity in pages for `SmallVec` buffering in `fill_pages_from_slice`.
+///
+/// Matches the typical 32-page page-cache readahead batch so common reads avoid heap allocation;
+/// larger single-block runs spill onto the heap automatically rather than hitting a hard cap.
 const INLINE_BLOCK_PAGES: usize = 32;
 
 impl PageCacheBackend for SquashfsInode {

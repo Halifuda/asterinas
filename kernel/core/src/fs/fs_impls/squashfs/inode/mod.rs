@@ -47,13 +47,10 @@ pub(super) struct SquashfsInode {
     /// [`DIR_PAGE_CACHE_THRESHOLD`].
     ///
     /// The mount is read-only and only reads through the cache, so the cache is held inline without
-    /// an outer lock. Directory caches stay private and are omitted by [`Self::page_cache_impl`]
-    /// so directories are never exposed to `mmap`.
+    /// an outer lock.
     page_cache: Option<PageCache>,
     fs: Weak<Squashfs>,
-    /// The owning mount's shared page-cache error record.
     fs_error_record: Arc<ErrorRecord>,
-    /// The VFS extension state attached to this inode.
     extension: Extension,
 }
 
@@ -167,7 +164,8 @@ impl SquashfsInode {
             && let Some(xattr_index) = self.record().xattr_index(context)?
         {
             let group = xattr_table.lookup(xattr_index, context)?;
-            // The stored length is 32-bit unsigned, so a stated zero wraps to 2^23 sectors.
+            // Match Linux's 32-bit `((size - 1) >> 9) + 1` wrapping (including `size == 0`),
+            // so do not rewrite this with `div_ceil`.
             let xattr_sectors =
                 ((group.stored_xattr_len().wrapping_sub(1) >> SECTOR_SHIFT) + 1) as usize;
             nr_sectors_allocated += xattr_sectors;
@@ -260,6 +258,7 @@ impl SquashfsInode {
     pub(super) fn set_ctime_impl(&self, _time: Duration) {}
 
     pub(super) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
+        // Keep directory caches internal so directories are never exposed to `mmap`.
         if self.type_impl().is_directory() {
             return None;
         }
@@ -366,11 +365,11 @@ impl SquashfsInode {
 
     /// Lists the attributes visible in `namespace`, or their total length when the writer is empty.
     ///
-    /// Basic regular files, devices, fifos, and sockets list nothing; the types whose
-    /// VFS operations carry a list handler fail with `EOPNOTSUPP` when the mount has no
-    /// xattr table, and otherwise list the group their xattr index points at.
-    /// `User` hides `trusted.*` while `Trusted` shows all three prefixes; the other two
-    /// namespaces do not reach a listing.
+    /// Non-extended basic regular files, devices, fifos, and sockets have no xattr field and
+    /// always return 0. Basic directories and symlinks (which carry a list handler) and all
+    /// extended types fail with `EOPNOTSUPP` when the mount has no xattr table, and otherwise list
+    /// the group their xattr index points at. `User` hides `trusted.*` while `Trusted` shows all
+    /// three prefixes; the other two namespaces do not reach a listing.
     pub(super) fn list_xattr_impl(
         &self,
         namespace: XattrNamespace,

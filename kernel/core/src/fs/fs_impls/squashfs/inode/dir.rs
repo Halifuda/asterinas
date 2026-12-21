@@ -36,7 +36,8 @@ impl SquashfsInode {
                 .lookup_cursor(context, name, self.page_cache.as_ref())?;
 
         while let Some(entry) = cursor.next_entry()? {
-            // Directory entries are stored in byte-lexicographical order.
+            // Squashfs directory entries are sorted in byte-lexicographical (`strcmp`) order;
+            // Linux stops early on the first byte: <https://elixir.bootlin.com/linux/v7.2/source/fs/squashfs/namei.c#L190-L191>.
             match entry.name().cmp(name) {
                 Ordering::Less => continue,
                 Ordering::Greater => break,
@@ -107,8 +108,15 @@ impl SquashfsInode {
         Ok(current - offset)
     }
 
-    /// Visits the synthesized `.` and `..` entries up to `offset` and reports where the
-    /// listing continues.
+    /// Visits synthesized `.` and `..` entries from `offset` and reports where listing continues.
+    ///
+    /// External offsets map `0` to `.` (advancing to `DOT_ENTRY_OFFSET`, 1), `1..=2` to `..`
+    /// (advancing to `OWN_ENTRIES_OFFSET`, 3), and `>= 3` directly into the image's own entries
+    /// without rewinding. When `visitor.visit` fills the buffer (`is_err()`), returns
+    /// `complete: false` with `next` at the last emitted boundary (`0` if `.` failed, `1` if `.`
+    /// succeeded from `0` and `..` failed, or `offset` when starting at `1..=2`); otherwise
+    /// returns `complete: true` with `next` at `OWN_ENTRIES_OFFSET` (or `offset` if already
+    /// `>= 3`).
     fn visit_dot_entries(
         &self,
         offset: usize,
@@ -130,6 +138,7 @@ impl SquashfsInode {
                 .visit(".", self.ino_impl(), InodeType::Dir, DOT_ENTRY_OFFSET)
                 .is_err()
         {
+            // `.` filled the buffer from offset 0; report no progress so the next call retries `.`.
             return DotEntries {
                 next: offset,
                 complete: false,
@@ -144,6 +153,7 @@ impl SquashfsInode {
             )
             .is_err()
         {
+            // `..` filled the buffer: advance to 1 if `.` just succeeded, or preserve `1..=2`.
             return DotEntries {
                 next: if offset == 0 {
                     DOT_ENTRY_OFFSET
