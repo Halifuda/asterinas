@@ -12,6 +12,7 @@
 #![short_vis_path::add(squashfs)]
 
 use ostd::const_assert;
+use zerocopy::byteorder::little_endian::{U32, U64};
 
 use super::{block::FragmentSizeWord, superblock::ImageOffset};
 use crate::prelude::FromBytes;
@@ -33,9 +34,9 @@ use crate::prelude::FromBytes;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct FragmentEntry {
-    block_start: ImageOffset,
-    size_word: u32,
-    unused: u32,
+    block_start: U64,
+    size_word: U32,
+    unused: U32,
 }
 
 const_assert!(size_of::<FragmentEntry>() == 16);
@@ -44,13 +45,13 @@ impl FragmentEntry {
     /// Decodes one fragment entry from its 16 image bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let record = Self::read_from_bytes(bytes).ok()?;
-        FragmentSizeWord::decode_word(record.size_word)?;
+        FragmentSizeWord::decode_word(record.size_word.get())?;
         Some(record)
     }
 
     /// Returns the fragment block's absolute image position.
     pub(in squashfs) fn block_start(&self) -> ImageOffset {
-        self.block_start
+        self.block_start.get()
     }
 
     /// Returns the number of bytes the fragment block occupies on the image.
@@ -65,7 +66,7 @@ impl FragmentEntry {
 
     /// Decodes the size word the record was validated with.
     fn size(&self) -> FragmentSizeWord {
-        FragmentSizeWord::decode_word(self.size_word)
+        FragmentSizeWord::decode_word(self.size_word.get())
             .expect("decode checked the fragment's size word")
     }
 }

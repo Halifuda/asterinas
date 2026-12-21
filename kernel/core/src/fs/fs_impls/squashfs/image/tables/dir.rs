@@ -11,6 +11,7 @@ use ostd::mm::VmIo;
 
 use super::super::{
     super::format::{
+        DirectReadRecord,
         block::METADATA_BLOCK_SIZE,
         dir::{
             DirEntryHeader, DirHeader, DirIndexEntryHeader, MAX_ENTRIES_PER_HEADER, MAX_NAME_LEN,
@@ -427,8 +428,8 @@ impl<'a> DirReader<'a> {
         }
     }
 
-    /// Reads a plain `Pod` record from the current position and advances the reader.
-    fn read_val<T: Pod>(&mut self) -> Result<T> {
+    /// Reads a directly readable wire record from the current position and advances the reader.
+    fn read_val<T: DirectReadRecord>(&mut self) -> Result<T> {
         let mut val = T::new_zeroed();
         self.read_exact(val.as_mut_bytes())?;
         Ok(val)

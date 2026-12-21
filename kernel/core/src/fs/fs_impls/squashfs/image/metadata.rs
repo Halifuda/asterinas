@@ -25,6 +25,7 @@ use alloc::{sync::Arc, vec::Vec};
 
 use super::{
     super::format::{
+        DirectReadRecord,
         block::{METADATA_BLOCK_SIZE, MetadataBlockHeader},
         metadata_ref::MetadataRef,
         superblock::ImageOffset,
@@ -92,12 +93,12 @@ impl<'a> MetadataReader<'a> {
         })
     }
 
-    /// Reads a plain `Pod` record from the metadata stream and advances the reader.
+    /// Reads a directly readable wire record from the metadata stream and advances the reader.
     ///
-    /// Use this only for plain `Pod` records with no extra format invariants; validated
-    /// records such as `SuperBlock`, `FragmentEntry`, and `XattrIdTableHeader` must still
-    /// go through their `decode` constructors.
-    pub(super) fn read_val<T: Pod>(&mut self) -> Result<T> {
+    /// The `DirectReadRecord` bound admits only little-endian records with no extra format
+    /// invariants; validated records such as `SuperBlock`, `FragmentEntry`, and
+    /// `XattrIdTableHeader` must still go through their `decode` constructors.
+    pub(super) fn read_val<T: DirectReadRecord>(&mut self) -> Result<T> {
         let mut val = T::new_zeroed();
         self.read_exact(val.as_mut_bytes())?;
         Ok(val)

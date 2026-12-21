@@ -16,6 +16,8 @@
 
 #![short_vis_path::add(squashfs)]
 
+use zerocopy::byteorder::little_endian::U64;
+
 use super::{block::METADATA_BLOCK_SIZE, superblock::ImageOffset};
 
 /// An image position: the position of a metadata block plus a byte offset inside that block's
@@ -88,7 +90,7 @@ impl MetadataRef {
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(super) struct TableRef {
-    packed: u64,
+    packed: U64,
 }
 
 impl TableRef {
@@ -104,17 +106,19 @@ impl TableRef {
             return None;
         }
         Some(Self {
-            packed: (table_offset << Self::IN_BLOCK_OFFSET_BITS) | u64::from(in_block_offset),
+            packed: U64::new(
+                (table_offset << Self::IN_BLOCK_OFFSET_BITS) | u64::from(in_block_offset),
+            ),
         })
     }
 
     /// Returns the offset inside the reference's table.
     pub(super) fn table_offset(&self) -> u64 {
-        self.packed >> Self::IN_BLOCK_OFFSET_BITS
+        self.packed.get() >> Self::IN_BLOCK_OFFSET_BITS
     }
 
     /// Returns the offset inside the decoded metadata block.
     pub(super) fn in_block_offset(&self) -> u16 {
-        self.packed as u16
+        self.packed.get() as u16
     }
 }

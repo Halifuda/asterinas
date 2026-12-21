@@ -11,6 +11,7 @@
 #![short_vis_path::add(squashfs)]
 
 use ostd::{const_assert, mm::PAGE_SIZE};
+use zerocopy::byteorder::little_endian::{U16, U32, U64};
 
 use super::{block::METADATA_BLOCK_SIZE, inode::InodeRef};
 use crate::prelude::FromBytes;
@@ -39,25 +40,25 @@ pub(in squashfs) const NO_TABLE_START: ImageOffset = ImageOffset::MAX;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct SuperBlock {
-    magic: u32,
-    inodes: u32,
-    mkfs_time: u32,
-    block_size: u32,
-    fragments: u32,
-    compression: u16,
-    block_log: u16,
-    flags: u16,
-    no_ids: u16,
-    major: u16,
-    minor: u16,
+    magic: U32,
+    inodes: U32,
+    mkfs_time: U32,
+    block_size: U32,
+    fragments: U32,
+    compression: U16,
+    block_log: U16,
+    flags: U16,
+    no_ids: U16,
+    major: U16,
+    minor: U16,
     root_inode: InodeRef,
-    stored_bytes: u64,
-    id_table_start: ImageOffset,
-    xattr_id_table_start: ImageOffset,
-    inode_table_start: ImageOffset,
-    directory_table_start: ImageOffset,
-    fragment_table_start: ImageOffset,
-    lookup_table_start: ImageOffset,
+    stored_bytes: U64,
+    id_table_start: U64,
+    xattr_id_table_start: U64,
+    inode_table_start: U64,
+    directory_table_start: U64,
+    fragment_table_start: U64,
+    lookup_table_start: U64,
 }
 
 const_assert!(size_of::<SuperBlock>() == 96);
@@ -84,33 +85,33 @@ impl SuperBlock {
     /// Decodes the superblock from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let record = Self::read_from_bytes(bytes).ok()?;
-        if record.magic != Self::MAGIC
-            || record.major != Self::VERSION_MAJOR
-            || record.minor != Self::VERSION_MINOR
+        if record.magic.get() != Self::MAGIC
+            || record.major.get() != Self::VERSION_MAJOR
+            || record.minor.get() != Self::VERSION_MINOR
         {
             return None;
         }
 
-        if record.block_size > Self::BLOCK_SIZE_MAX {
+        if record.block_size.get() > Self::BLOCK_SIZE_MAX {
             return None;
         }
         // Bound the log before shifting: `1 << block_log` is evaluated below, and a log
         // the format does not allow must not reach that shift.
-        if record.block_log > Self::BLOCK_LOG_MAX {
+        if record.block_log.get() > Self::BLOCK_LOG_MAX {
             return None;
         }
-        if record.block_size != 1 << record.block_log {
+        if record.block_size.get() != 1 << record.block_log.get() {
             return None;
         }
-        if record.block_size < PAGE_SIZE as u32 {
-            return None;
-        }
-
-        if record.no_ids == 0 {
+        if record.block_size.get() < PAGE_SIZE as u32 {
             return None;
         }
 
-        if record.stored_bytes & Self::STORED_BYTES_HIGH_BIT != 0 {
+        if record.no_ids.get() == 0 {
+            return None;
+        }
+
+        if record.stored_bytes.get() & Self::STORED_BYTES_HIGH_BIT != 0 {
             return None;
         }
 
@@ -118,21 +119,21 @@ impl SuperBlock {
             return None;
         }
 
-        if record.inode_table_start >= record.directory_table_start {
+        if record.inode_table_start.get() >= record.directory_table_start.get() {
             return None;
         }
 
         // Every later table starts after the directory data; the fragment table counts
         // only when the image states fragments.
-        let mut next_table = record.stored_bytes;
-        if record.fragments != 0 {
-            next_table = next_table.min(record.fragment_table_start);
+        let mut next_table = record.stored_bytes.get();
+        if record.fragments.get() != 0 {
+            next_table = next_table.min(record.fragment_table_start.get());
         }
         next_table = next_table
-            .min(record.lookup_table_start)
-            .min(record.id_table_start)
-            .min(record.xattr_id_table_start);
-        if record.directory_table_start > next_table {
+            .min(record.lookup_table_start.get())
+            .min(record.id_table_start.get())
+            .min(record.xattr_id_table_start.get());
+        if record.directory_table_start.get() > next_table {
             return None;
         }
 
@@ -140,56 +141,56 @@ impl SuperBlock {
     }
 
     pub(in squashfs) fn inodes(&self) -> u32 {
-        self.inodes
+        self.inodes.get()
     }
 
     pub(in squashfs) fn block_size(&self) -> usize {
-        self.block_size as usize
+        self.block_size.get() as usize
     }
 
     pub(in squashfs) fn stored_bytes(&self) -> u64 {
-        self.stored_bytes
+        self.stored_bytes.get()
     }
 
     pub(in squashfs) fn inode_table_start(&self) -> ImageOffset {
-        self.inode_table_start
+        self.inode_table_start.get()
     }
 
     pub(in squashfs) fn directory_table_start(&self) -> ImageOffset {
-        self.directory_table_start
+        self.directory_table_start.get()
     }
 
     pub(in squashfs) fn fragment_table_start(&self) -> ImageOffset {
-        self.fragment_table_start
+        self.fragment_table_start.get()
     }
 
     pub(in squashfs) fn id_table_start(&self) -> ImageOffset {
-        self.id_table_start
+        self.id_table_start.get()
     }
 
     pub(in squashfs) fn xattr_id_table_start(&self) -> ImageOffset {
-        self.xattr_id_table_start
+        self.xattr_id_table_start.get()
     }
 
     pub(in squashfs) fn lookup_table_start(&self) -> ImageOffset {
-        self.lookup_table_start
+        self.lookup_table_start.get()
     }
 
     pub(in squashfs) fn fragments(&self) -> u32 {
-        self.fragments
+        self.fragments.get()
     }
 
     pub(in squashfs) fn no_ids(&self) -> u16 {
-        self.no_ids
+        self.no_ids.get()
     }
 
     pub(in squashfs) fn compression_id(&self) -> u16 {
-        self.compression
+        self.compression.get()
     }
 
     /// Returns the superblock flags word; bit 10 marks a compression-options block.
     pub(in squashfs) fn flags(&self) -> u16 {
-        self.flags
+        self.flags.get()
     }
 
     pub(in squashfs) fn root_inode(&self) -> InodeRef {

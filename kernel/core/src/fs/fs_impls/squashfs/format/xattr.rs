@@ -12,8 +12,10 @@
 #![short_vis_path::add(squashfs)]
 
 use ostd::const_assert;
+use zerocopy::byteorder::little_endian::{U16, U32, U64};
 
 use super::{
+    DirectReadRecord,
     metadata_ref::{MetadataRef, TableRef},
     superblock::ImageOffset,
 };
@@ -41,6 +43,8 @@ pub(in squashfs) const XATTR_SECURITY_PREFIX: &str = "security.";
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrRef(TableRef);
+
+impl DirectReadRecord for XattrRef {}
 
 impl XattrRef {
     /// Returns the offset inside the xattr table.
@@ -76,18 +80,18 @@ impl XattrRef {
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrIdTableHeader {
     /// The position of the xattr data area.
-    xattr_table_start: ImageOffset,
+    xattr_table_start: U64,
     /// The number of id entries in the table.
-    xattr_ids: u32,
+    xattr_ids: U32,
     /// Four bytes the format reserves.
-    unused: u32,
+    unused: U32,
 }
 
 impl XattrIdTableHeader {
     /// Decodes the header from exactly `size_of::<Self>()` bytes.
     pub(in squashfs) fn decode(bytes: &[u8]) -> Option<Self> {
         let header = Self::read_from_bytes(bytes).ok()?;
-        if header.xattr_ids == 0 {
+        if header.xattr_ids.get() == 0 {
             return None;
         }
         Some(header)
@@ -95,12 +99,12 @@ impl XattrIdTableHeader {
 
     /// Returns the position of the xattr data area.
     pub(in squashfs) fn xattr_table_start(&self) -> ImageOffset {
-        self.xattr_table_start
+        self.xattr_table_start.get()
     }
 
     /// Returns the number of id entries in the table.
     pub(in squashfs) fn xattr_ids(&self) -> u32 {
-        self.xattr_ids
+        self.xattr_ids.get()
     }
 }
 
@@ -122,8 +126,8 @@ const_assert!(size_of::<XattrIdTableHeader>() == 16);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrIdEntry {
     xattr: XattrRef,
-    entry_count: u32,
-    stored_xattr_len: u32,
+    entry_count: U32,
+    stored_xattr_len: U32,
 }
 
 const_assert!(size_of::<XattrIdEntry>() == 16);
@@ -141,12 +145,12 @@ impl XattrIdEntry {
 
     /// Returns the number of attributes the id entry describes.
     pub(in squashfs) fn entry_count(&self) -> u32 {
-        self.entry_count
+        self.entry_count.get()
     }
 
     /// Returns the number of bytes the attributes occupy.
     pub(in squashfs) fn stored_xattr_len(&self) -> u32 {
-        self.stored_xattr_len
+        self.stored_xattr_len.get()
     }
 }
 
@@ -159,10 +163,12 @@ impl XattrIdEntry {
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrEntryHeader {
     /// The prefix byte and the out-of-line flag.
-    xattr_type: u16,
+    xattr_type: U16,
     /// The name's stored byte count.
-    stored_name_len: u16,
+    stored_name_len: U16,
 }
+
+impl DirectReadRecord for XattrEntryHeader {}
 
 impl XattrEntryHeader {
     /// Returns the namespace prefix the type word names, or `None` for a byte the
@@ -178,22 +184,22 @@ impl XattrEntryHeader {
 
     /// Returns whether the value is stored out of line.
     pub(in squashfs) fn is_out_of_line(&self) -> bool {
-        self.xattr_type & XATTR_OUT_OF_LINE_BIT != 0
+        self.xattr_type.get() & XATTR_OUT_OF_LINE_BIT != 0
     }
 
     /// Returns whether any bit outside the prefix and the out-of-line flag is set.
     pub(in squashfs) fn has_reserved_bits(&self) -> bool {
-        self.xattr_type & !(XATTR_PREFIX_MASK | XATTR_OUT_OF_LINE_BIT) != 0
+        self.xattr_type.get() & !(XATTR_PREFIX_MASK | XATTR_OUT_OF_LINE_BIT) != 0
     }
 
     /// Returns the name's stored byte count.
     pub(in squashfs) fn stored_name_len(&self) -> usize {
-        usize::from(self.stored_name_len)
+        usize::from(self.stored_name_len.get())
     }
 
     /// Returns the type word's prefix byte.
     fn prefix(&self) -> u8 {
-        (self.xattr_type & XATTR_PREFIX_MASK) as u8
+        (self.xattr_type.get() & XATTR_PREFIX_MASK) as u8
     }
 }
 
@@ -204,13 +210,15 @@ const_assert!(size_of::<XattrEntryHeader>() == 4);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct XattrValueHeader {
     /// The value's stored byte count.
-    stored_value_len: u32,
+    stored_value_len: U32,
 }
+
+impl DirectReadRecord for XattrValueHeader {}
 
 impl XattrValueHeader {
     /// Returns the value's stored byte count.
     pub(in squashfs) fn stored_value_len(&self) -> usize {
-        self.stored_value_len as usize
+        self.stored_value_len.get() as usize
     }
 }
 

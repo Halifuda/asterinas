@@ -13,8 +13,10 @@
 #![short_vis_path::add(squashfs)]
 
 use ostd::const_assert;
+use zerocopy::byteorder::little_endian::{U16, U32, U64};
 
 use super::{
+    DirectReadRecord,
     metadata_ref::{MetadataRef, TableRef},
     superblock::ImageOffset,
 };
@@ -125,42 +127,44 @@ impl InodeRef {
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct InodeHeader {
     /// The type word that selects the body.
-    inode_type: u16,
+    inode_type: U16,
     /// The permission bits.
-    mode: u16,
+    mode: U16,
     /// The index of the owning user in the id table.
-    uid_index: u16,
+    uid_index: U16,
     /// The index of the owning group in the id table.
-    gid_index: u16,
+    gid_index: U16,
     /// The modification time, in seconds since the epoch.
-    mtime: u32,
+    mtime: U32,
     /// The inode number.
-    inode_number: u32,
+    inode_number: U32,
 }
+
+impl DirectReadRecord for InodeHeader {}
 
 impl InodeHeader {
     pub(in squashfs) fn inode_type(&self) -> u16 {
-        self.inode_type
+        self.inode_type.get()
     }
 
     pub(in squashfs) fn mode(&self) -> u16 {
-        self.mode
+        self.mode.get()
     }
 
     pub(in squashfs) fn uid_index(&self) -> u16 {
-        self.uid_index
+        self.uid_index.get()
     }
 
     pub(in squashfs) fn gid_index(&self) -> u16 {
-        self.gid_index
+        self.gid_index.get()
     }
 
     pub(in squashfs) fn mtime(&self) -> u32 {
-        self.mtime
+        self.mtime.get()
     }
 
     pub(in squashfs) fn inode_number(&self) -> u32 {
-        self.inode_number
+        self.inode_number.get()
     }
 }
 
@@ -174,30 +178,32 @@ const_assert!(size_of::<InodeHeader>() == 16);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct RegInode {
     /// The absolute image position of the first data block.
-    data_block_start: u32,
+    data_block_start: U32,
     /// The fragment index, or `NO_FRAGMENT_MARKER` when no fragment holds the tail.
-    fragment_index: u32,
+    fragment_index: U32,
     /// The tail's byte offset inside the fragment block.
-    fragment_in_block_offset: u32,
+    fragment_in_block_offset: U32,
     /// The file's length in bytes.
-    file_size: u32,
+    file_size: U32,
 }
+
+impl DirectReadRecord for RegInode {}
 
 impl RegInode {
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        u64::from(self.data_block_start)
+        u64::from(self.data_block_start.get())
     }
 
     pub(in squashfs) fn fragment_index(&self) -> u32 {
-        self.fragment_index
+        self.fragment_index.get()
     }
 
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
-        self.fragment_in_block_offset
+        self.fragment_in_block_offset.get()
     }
 
     pub(in squashfs) fn file_size(&self) -> u32 {
-        self.file_size
+        self.file_size.get()
     }
 
     /// Returns the number of data blocks the file's block list holds.
@@ -230,44 +236,46 @@ const_assert!(size_of::<RegInode>() == 16);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LRegInode {
     /// The first data block's absolute image position.
-    data_block_start: u64,
+    data_block_start: U64,
     /// The file's length in bytes.
-    file_size: u64,
+    file_size: U64,
     /// The number of sparse bytes the file states.
-    sparse: u64,
+    sparse: U64,
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The fragment index, or `NO_FRAGMENT_MARKER` when the file has no fragment.
-    fragment_index: u32,
+    fragment_index: U32,
     /// The tail's byte offset inside the fragment block.
-    fragment_in_block_offset: u32,
+    fragment_in_block_offset: U32,
     /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
-    xattr_index: u32,
+    xattr_index: U32,
 }
+
+impl DirectReadRecord for LRegInode {}
 
 impl LRegInode {
     pub(in squashfs) fn data_block_start(&self) -> ImageOffset {
-        self.data_block_start
+        self.data_block_start.get()
     }
 
     pub(in squashfs) fn file_size(&self) -> u64 {
-        self.file_size
+        self.file_size.get()
     }
 
     pub(in squashfs) fn sparse(&self) -> u64 {
-        self.sparse
+        self.sparse.get()
     }
 
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn fragment_index(&self) -> u32 {
-        self.fragment_index
+        self.fragment_index.get()
     }
 
     pub(in squashfs) fn fragment_in_block_offset(&self) -> u32 {
-        self.fragment_in_block_offset
+        self.fragment_in_block_offset.get()
     }
 
     /// Returns the number of data blocks the file's block list holds.
@@ -289,7 +297,7 @@ impl LRegInode {
     }
 
     pub(in squashfs) fn xattr_index(&self) -> u32 {
-        self.xattr_index
+        self.xattr_index.get()
     }
 }
 
@@ -303,36 +311,38 @@ const_assert!(size_of::<LRegInode>() == 40);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct DirInode {
     /// The table-relative offset of the directory's metadata block.
-    directory_table_offset: u32,
+    directory_table_offset: U32,
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The directory data's byte count plus the three synthesized bytes.
-    stored_size_plus_dot_entries: u16,
+    stored_size_plus_dot_entries: U16,
     /// The directory data's offset inside the first metadata block.
-    in_block_offset: u16,
+    in_block_offset: U16,
     /// The parent directory's inode number.
-    parent_inode: u32,
+    parent_inode: U32,
 }
+
+impl DirectReadRecord for DirInode {}
 
 impl DirInode {
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
-        self.directory_table_offset
+        self.directory_table_offset.get()
     }
 
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u16 {
-        self.stored_size_plus_dot_entries
+        self.stored_size_plus_dot_entries.get()
     }
 
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        self.in_block_offset
+        self.in_block_offset.get()
     }
 
     pub(in squashfs) fn parent_inode(&self) -> u32 {
-        self.parent_inode
+        self.parent_inode.get()
     }
 }
 
@@ -348,48 +358,50 @@ const_assert!(size_of::<DirInode>() == 16);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LDirInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The directory data's byte count plus the three synthesized bytes.
-    stored_size_plus_dot_entries: u32,
+    stored_size_plus_dot_entries: U32,
     /// The directory metadata block's table-relative offset.
-    directory_table_offset: u32,
+    directory_table_offset: U32,
     /// The parent directory's inode number.
-    parent_inode: u32,
+    parent_inode: U32,
     /// The number of index entries that follow the body.
-    index_count: u16,
+    index_count: U16,
     /// The directory data's offset inside the first metadata block.
-    in_block_offset: u16,
+    in_block_offset: U16,
     /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
-    xattr_index: u32,
+    xattr_index: U32,
 }
+
+impl DirectReadRecord for LDirInode {}
 
 impl LDirInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn stored_size_plus_dot_entries(&self) -> u32 {
-        self.stored_size_plus_dot_entries
+        self.stored_size_plus_dot_entries.get()
     }
 
     pub(in squashfs) fn directory_table_offset(&self) -> u32 {
-        self.directory_table_offset
+        self.directory_table_offset.get()
     }
 
     pub(in squashfs) fn parent_inode(&self) -> u32 {
-        self.parent_inode
+        self.parent_inode.get()
     }
 
     pub(in squashfs) fn index_count(&self) -> u16 {
-        self.index_count
+        self.index_count.get()
     }
 
     pub(in squashfs) fn in_block_offset(&self) -> u16 {
-        self.in_block_offset
+        self.in_block_offset.get()
     }
 
     pub(in squashfs) fn xattr_index(&self) -> u32 {
-        self.xattr_index
+        self.xattr_index.get()
     }
 }
 
@@ -405,18 +417,20 @@ const_assert!(size_of::<LDirInode>() == 24);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct SymlinkInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The target's length in bytes.
-    symlink_size: u32,
+    symlink_size: U32,
 }
+
+impl DirectReadRecord for SymlinkInode {}
 
 impl SymlinkInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn symlink_size(&self) -> u32 {
-        self.symlink_size
+        self.symlink_size.get()
     }
 }
 
@@ -429,18 +443,20 @@ const_assert!(size_of::<SymlinkInode>() == 8);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct DeviceInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The encoded device number.
-    rdev: u32,
+    rdev: U32,
 }
+
+impl DirectReadRecord for DeviceInode {}
 
 impl DeviceInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn rdev(&self) -> u32 {
-        self.rdev
+        self.rdev.get()
     }
 }
 
@@ -453,24 +469,26 @@ const_assert!(size_of::<DeviceInode>() == 8);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LDeviceInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The encoded device number.
-    rdev: u32,
+    rdev: U32,
     /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
-    xattr_index: u32,
+    xattr_index: U32,
 }
+
+impl DirectReadRecord for LDeviceInode {}
 
 impl LDeviceInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn rdev(&self) -> u32 {
-        self.rdev
+        self.rdev.get()
     }
 
     pub(in squashfs) fn xattr_index(&self) -> u32 {
-        self.xattr_index
+        self.xattr_index.get()
     }
 }
 
@@ -484,12 +502,14 @@ const_assert!(size_of::<LDeviceInode>() == 12);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct IpcInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
 }
+
+impl DirectReadRecord for IpcInode {}
 
 impl IpcInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 }
 
@@ -502,18 +522,20 @@ const_assert!(size_of::<IpcInode>() == 4);
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in squashfs) struct LIpcInode {
     /// The hard link count the image states.
-    nlink: u32,
+    nlink: U32,
     /// The xattr id, or `NO_XATTR_INDEX` when the inode has none.
-    xattr_index: u32,
+    xattr_index: U32,
 }
+
+impl DirectReadRecord for LIpcInode {}
 
 impl LIpcInode {
     pub(in squashfs) fn nlink(&self) -> u32 {
-        self.nlink
+        self.nlink.get()
     }
 
     pub(in squashfs) fn xattr_index(&self) -> u32 {
-        self.xattr_index
+        self.xattr_index.get()
     }
 }
 
