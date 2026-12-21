@@ -451,12 +451,11 @@ impl<'a> DirBody<'a> {
         }
     }
 
-    /// Returns a cursor over the directory's content.
-    pub(in squashfs) fn cursor(
+    /// Returns a listing cursor over the directory's content starting at `start`.
+    pub(in squashfs) fn readdir_cursor(
         &self,
         context: ReadContext<'a>,
         start: usize,
-        mode: DirWalkMode,
         cache: Option<&'a PageCache>,
     ) -> Result<DirCursor<'a>> {
         match self {
@@ -465,12 +464,19 @@ impl<'a> DirBody<'a> {
                     cache.is_none(),
                     "basic directories never attach a page cache"
                 );
-                DirCursor::new(context, inode, start, mode)
+                DirCursor::new(context, inode, start, DirWalkMode::Readdir)
             }
             Self::Extended {
                 inode,
                 index_position,
-            } => DirCursor::new_indexed(context, inode, *index_position, start, mode, cache),
+            } => DirCursor::new_indexed(
+                context,
+                inode,
+                *index_position,
+                start,
+                DirWalkMode::Readdir,
+                cache,
+            ),
         }
     }
 

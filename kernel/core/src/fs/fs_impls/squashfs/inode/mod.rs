@@ -15,9 +15,12 @@ use core::time::Duration;
 use device_id::DeviceId;
 
 use super::{
-    format::{block::METADATA_BLOCK_SIZE, inode::InodeKind},
+    format::inode::InodeKind,
     fs::Squashfs,
-    image::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT, XattrGroupReader, XattrVisibility},
+    image::{
+        DirBody, InodeBody, InodeRecord, MetadataCache, SECTOR_SHIFT, XattrGroupReader,
+        XattrVisibility,
+    },
 };
 use crate::{
     fs::{
@@ -36,15 +39,12 @@ use crate::{
 mod dir;
 mod page_cache;
 
-/// Attaches a private page cache only to indexed directories larger than eight metadata blocks.
-const DIR_PAGE_CACHE_THRESHOLD: usize = 8 * METADATA_BLOCK_SIZE;
-
 /// One inode of a mount: its decoded record and optional page cache.
 pub(super) struct SquashfsInode {
     /// The decoded record this inode stands for.
     record: InodeRecord,
     /// The page cache of a regular file with content or an indexed extended directory above
-    /// [`DIR_PAGE_CACHE_THRESHOLD`].
+    /// [`MetadataCache::CAPACITY_BYTES`].
     ///
     /// The mount is read-only and only reads through the cache, so the cache is held inline without
     /// an outer lock.
@@ -56,7 +56,7 @@ pub(super) struct SquashfsInode {
 
 impl SquashfsInode {
     /// Creates an inode for `record`, attaching a page cache for regular files with content
-    /// and indexed extended directories above [`DIR_PAGE_CACHE_THRESHOLD`].
+    /// and indexed extended directories above [`MetadataCache::CAPACITY_BYTES`].
     pub(super) fn new(
         record: InodeRecord,
         fs: Weak<Squashfs>,
@@ -74,7 +74,7 @@ impl SquashfsInode {
             }
             InodeBody::ExtendedDir { ldir_inode, .. } if ldir_inode.index_count() > 0 => {
                 let content_len = record.dir().content_len();
-                if content_len > DIR_PAGE_CACHE_THRESHOLD {
+                if content_len > MetadataCache::CAPACITY_BYTES {
                     Some(PageCache::new_with_backend(
                         content_len,
                         inode_weak.clone() as _,
@@ -100,7 +100,7 @@ impl SquashfsInode {
     }
 
     /// Returns the directory body of a directory inode.
-    fn dir_record(&self) -> DirBody<'_> {
+    fn dir_body(&self) -> DirBody<'_> {
         self.record().dir()
     }
 

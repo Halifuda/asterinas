@@ -209,7 +209,7 @@ impl SquashfsInode {
 
     /// Fills one directory page-cache page from the decoded directory stream.
     fn read_dir_page(&self, idx: usize, locked_page: LockedCachePage) -> Result<()> {
-        let dir = self.dir_record();
+        let dir = self.dir_body();
         let content_len = dir.content_len();
         debug_assert!(
             idx < content_len.div_ceil(PAGE_SIZE),

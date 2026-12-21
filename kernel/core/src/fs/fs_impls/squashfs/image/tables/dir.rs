@@ -60,7 +60,7 @@ impl DirEntry {
 
 /// How a walk reports a damaged directory stream.
 #[derive(Clone, Copy)]
-pub(in squashfs) enum DirWalkMode {
+pub(super) enum DirWalkMode {
     /// A damaged stream is `EIO`.
     Lookup,
     /// A damaged stream ends the listing without an error.
@@ -85,7 +85,7 @@ pub(in squashfs) struct DirCursor<'a> {
 }
 
 impl<'a> DirCursor<'a> {
-    pub(in squashfs) fn new(
+    pub(super) fn new(
         context: ReadContext<'a>,
         inode: &DirInode,
         start: usize,
@@ -110,7 +110,7 @@ impl<'a> DirCursor<'a> {
     /// In [`DirWalkMode::Readdir`], a point whose directory data cannot be read ends the walk
     /// with `Ok(None)` instead of failing it; in [`DirWalkMode::Lookup`], the failure surfaces as
     /// `EIO` on the next read.
-    pub(in squashfs) fn new_indexed(
+    pub(super) fn new_indexed(
         context: ReadContext<'a>,
         inode: &'a LDirInode,
         index_position: MetadataRef,
@@ -135,7 +135,7 @@ impl<'a> DirCursor<'a> {
     }
 
     /// Returns a lookup cursor positioned by the directory index for `name`.
-    pub(in squashfs) fn new_indexed_for_name(
+    pub(super) fn new_indexed_for_name(
         context: ReadContext<'a>,
         inode: &'a LDirInode,
         index_position: MetadataRef,

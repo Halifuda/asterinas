@@ -37,7 +37,7 @@ pub(super) use self::{
     decompress::Decompressor,
     metadata::{MetadataCache, MetadataReader},
     tables::{
-        dir::{DOT_ENTRY_OFFSET, DirWalkMode, OWN_ENTRIES_OFFSET},
+        dir::{DOT_ENTRY_OFFSET, OWN_ENTRIES_OFFSET},
         fragment::FragmentTable,
         id::IdTable,
         inode_record::{DirBody, InodeBody, InodeRecord, SECTOR_SHIFT},

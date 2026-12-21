@@ -8,7 +8,7 @@ use super::{
     super::{
         format::dir::MAX_NAME_LEN,
         fs::Squashfs,
-        image::{DOT_ENTRY_OFFSET, DirBody, DirWalkMode, InodeRecord, OWN_ENTRIES_OFFSET},
+        image::{DOT_ENTRY_OFFSET, DirBody, InodeRecord, OWN_ENTRIES_OFFSET},
     },
     SquashfsInode,
 };
@@ -31,9 +31,9 @@ impl SquashfsInode {
 
         let fs = self.mount();
         let context = fs.read_context();
-        let mut cursor =
-            self.dir_record()
-                .lookup_cursor(context, name, self.page_cache.as_ref())?;
+        let mut cursor = self
+            .dir_body()
+            .lookup_cursor(context, name, self.page_cache.as_ref())?;
 
         while let Some(entry) = cursor.next_entry()? {
             // Squashfs directory entries are sorted in byte-lexicographical (`strcmp`) order;
@@ -76,7 +76,7 @@ impl SquashfsInode {
 
         let fs = self.mount();
         let context = fs.read_context();
-        let dir = self.dir_record();
+        let dir = self.dir_body();
 
         let dots = self.visit_dot_entries(offset, &dir, visitor);
         if !dots.complete {
@@ -84,12 +84,7 @@ impl SquashfsInode {
         }
         let mut current = dots.next;
 
-        let mut cursor = dir.cursor(
-            context,
-            current,
-            DirWalkMode::Readdir,
-            self.page_cache.as_ref(),
-        )?;
+        let mut cursor = dir.readdir_cursor(context, current, self.page_cache.as_ref())?;
         while let Some(entry) = cursor.next_entry()? {
             let next = cursor.position();
             let kind = entry

@@ -35,21 +35,24 @@ use super::{
 };
 use crate::prelude::*;
 
-/// The cache's bound, counted in entries rather than bytes.
-///
-/// Eight entries of at most [`METADATA_BLOCK_SIZE`] bytes each hold at most 64 KiB, and an
-/// entry is always one whole metadata block.
-const CACHED_BLOCK_LIMIT: usize = 8;
-
 /// The mount's bounded cache of decompressed metadata blocks.
 pub(in squashfs) struct MetadataCache {
     cache: SingleFlightClockCache<ImageOffset, MetadataBlock>,
 }
 
 impl MetadataCache {
+    /// The cache's bound, counted in entries rather than bytes.
+    ///
+    /// Eight entries of at most [`METADATA_BLOCK_SIZE`] bytes each hold at most 64 KiB, and an
+    /// entry is always one whole metadata block.
+    const CACHED_BLOCK_LIMIT: usize = 8;
+
+    /// The maximum decoded metadata bytes held across the cache's blocks.
+    pub(in squashfs) const CAPACITY_BYTES: usize = Self::CACHED_BLOCK_LIMIT * METADATA_BLOCK_SIZE;
+
     pub(in squashfs) fn new() -> Self {
         Self {
-            cache: SingleFlightClockCache::new(CACHED_BLOCK_LIMIT),
+            cache: SingleFlightClockCache::new(Self::CACHED_BLOCK_LIMIT),
         }
     }
 
