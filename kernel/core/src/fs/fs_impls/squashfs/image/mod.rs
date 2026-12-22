@@ -14,7 +14,7 @@
 //! | [`data`] | The block lists, their cached blocks, and the index that shortens a walk |
 //! | [`decompress`] | The mount's handle on decompression |
 //! | [`metadata`] | The metadata stream, its block cache, and the reads across blocks |
-//! | [`tables`] | The five tables and the reader that walks each |
+//! | [`table`] | The five tables and the reader that walks each |
 
 use aster_block::{BlockDevice, SECTOR_SIZE};
 use ostd::mm::VmIo;
@@ -26,7 +26,7 @@ mod clock_cache;
 mod data;
 mod decompress;
 mod metadata;
-mod tables;
+mod table;
 
 pub(super) use self::{
     data::{
@@ -36,7 +36,7 @@ pub(super) use self::{
     },
     decompress::Decompressor,
     metadata::{MetadataCache, MetadataReader},
-    tables::{
+    table::{
         dir::{DOT_ENTRY_OFFSET, OWN_ENTRIES_OFFSET},
         fragment::FragmentTable,
         id::IdTable,
