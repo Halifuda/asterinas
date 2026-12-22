@@ -83,7 +83,7 @@ impl SquashfsInode {
         let context = fs.read_context();
         let dir = self.dir_body();
 
-        let dots = self.visit_dot_entries(offset, &dir, visitor);
+        let dots = self.visit_dot_entries(offset, dir, visitor);
         if !dots.complete {
             return Ok(dots.next - offset);
         }
@@ -122,7 +122,7 @@ impl SquashfsInode {
     fn visit_dot_entries(
         &self,
         offset: usize,
-        dir: &DirBody<'_>,
+        dir: &DirBody,
         visitor: &mut dyn DirentVisitor,
     ) -> DotEntries {
         // The synthesized `.` and `..` occupy external offsets 1 and 3.

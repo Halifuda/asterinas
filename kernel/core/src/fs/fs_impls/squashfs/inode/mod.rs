@@ -64,16 +64,12 @@ impl SquashfsInode {
         fs_error_record: Arc<ErrorRecord>,
     ) -> Result<Self> {
         let page_cache = match record.body() {
-            InodeBody::File { reg_inode, .. } if reg_inode.file_size() > 0 => {
-                let size = reg_inode.file_size() as usize;
+            InodeBody::File(file) if file.file_size() > 0 => {
+                let size = file.file_size() as usize;
                 Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
             }
-            InodeBody::ExtendedFile { lreg_inode, .. } if lreg_inode.file_size() > 0 => {
-                let size = lreg_inode.file_size() as usize;
-                Some(PageCache::new_with_backend(size, inode_weak.clone() as _)?)
-            }
-            InodeBody::ExtendedDir { ldir_inode, .. } if ldir_inode.index_count() > 0 => {
-                let content_len = record.dir().content_len();
+            InodeBody::Dir(dir) if dir.index_count() > 0 => {
+                let content_len = dir.content_len();
                 if content_len > MetadataCache::CAPACITY_BYTES {
                     Some(PageCache::new_with_backend(
                         content_len,
@@ -100,7 +96,7 @@ impl SquashfsInode {
     }
 
     /// Returns the directory body of a directory inode.
-    fn dir_body(&self) -> DirBody<'_> {
+    fn dir_body(&self) -> &DirBody {
         self.record().dir()
     }
 
@@ -112,12 +108,8 @@ impl SquashfsInode {
 
     pub(super) fn size_impl(&self) -> usize {
         match self.record().body() {
-            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
-                self.record().file().file_size() as usize
-            }
-            InodeBody::Dir { .. } | InodeBody::ExtendedDir { .. } => {
-                self.record().dir().stored_size_plus_dot_entries()
-            }
+            InodeBody::File(file) => file.file_size() as usize,
+            InodeBody::Dir(dir) => dir.stored_size_plus_dot_entries(),
             InodeBody::Symlink { inode, .. } | InodeBody::ExtendedSymlink { inode, .. } => {
                 inode.symlink_size() as usize
             }
@@ -144,12 +136,8 @@ impl SquashfsInode {
         let context = fs.read_context();
         let size = self.size_impl();
         let (nr_hard_links, mut nr_sectors_allocated, self_dev_id) = match self.record().body() {
-            InodeBody::File { .. } | InodeBody::ExtendedFile { .. } => {
-                let file = self.record().file();
-                (file.nlink() as usize, file.nr_sectors_allocated(), None)
-            }
-            InodeBody::Dir { dir_inode } => (dir_inode.nlink() as usize, 0, None),
-            InodeBody::ExtendedDir { ldir_inode, .. } => (ldir_inode.nlink() as usize, 0, None),
+            InodeBody::File(file) => (file.nlink() as usize, file.nr_sectors_allocated(), None),
+            InodeBody::Dir(dir) => (dir.nlink() as usize, 0, None),
             InodeBody::Symlink { inode, .. } | InodeBody::ExtendedSymlink { inode, .. } => {
                 (inode.nlink() as usize, 0, None)
             }
